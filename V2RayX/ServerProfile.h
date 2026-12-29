@@ -6,7 +6,6 @@
 //
 
 #import <Foundation/Foundation.h>
-#import "AppDelegate.h"
 #import "utilities.h"
 
 typedef enum ProtocolType : NSUInteger {

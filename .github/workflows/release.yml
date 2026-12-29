@@ -66,13 +66,15 @@ jobs:
       - name: Build arm64
         run: |
           set -euo pipefail
-          # The project still targets macOS 10.13, which current Xcode no longer
-          # accepts; 12.0 matches the minimum supported by modern toolchains.
+          # The project targets macOS 13.0 for SwiftUI 2.0 UI.
+          rm -rf build/Release/V2RayXS.app
           xcodebuild -project V2RayXS.xcodeproj -target V2RayXS -configuration Release \
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            MACOSX_DEPLOYMENT_TARGET=12.0 build
+            MACOSX_DEPLOYMENT_TARGET=13.0 build
           lipo -archs build/Release/V2RayXS.app/Contents/MacOS/V2RayXS | grep -qw arm64
+          lipo -archs build/Release/V2RayXS.app/Contents/Resources/v2rayx_sysconf | grep -qw arm64
+          lipo -archs build/Release/V2RayXS.app/Contents/Resources/xray | grep -qw arm64
 
       - name: Package arm64
         run: |
@@ -89,11 +91,14 @@ jobs:
       - name: Build x86_64
         run: |
           set -euo pipefail
+          rm -rf build/Release/V2RayXS.app
           xcodebuild -project V2RayXS.xcodeproj -target V2RayXS -configuration Release \
             ARCHS="x86_64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            MACOSX_DEPLOYMENT_TARGET=12.0 build
+            MACOSX_DEPLOYMENT_TARGET=13.0 build
           lipo -archs build/Release/V2RayXS.app/Contents/MacOS/V2RayXS | grep -qw x86_64
+          lipo -archs build/Release/V2RayXS.app/Contents/Resources/v2rayx_sysconf | grep -qw x86_64
+          lipo -archs build/Release/V2RayXS.app/Contents/Resources/xray | grep -qw x86_64
 
       - name: Package x86_64
         run: |

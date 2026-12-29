@@ -85,6 +85,7 @@ if [[ "$VERSION" != "$existingVersion" ]] || [[ "$existingArch" != "$coreArch" ]
         exit 1
     fi
     chmod +x ./xray
+    touch ./xray ./*.dat 2>/dev/null || true
     rm -rf xray-macos.zip xray-macos
 else
     exit 0
