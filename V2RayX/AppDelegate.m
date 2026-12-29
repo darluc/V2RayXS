@@ -118,8 +118,7 @@ typedef struct {
 - (NSData*)runtimeCoreConfigData;
 - (NSData*)displayConfigData;
 - (NSDictionary*)managedRuntimeConfigObject;
-- (BOOL)isManagedProfileOutbound:(NSDictionary*)outbound;
-- (NSMutableDictionary*)runtimeOutboundFromStoredOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure;
+- (NSMutableDictionary*)runtimeOutboundFromStoredOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure rejectsLegacyOutboundNesting:(BOOL)rejectsLegacyOutboundNesting;
 - (NSMutableDictionary*)runtimeManagedProfileOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure;
 - (TLSCertSha256Endpoint*)tlsCertSha256EndpointForOutbound:(NSDictionary*)outbound settingName:(NSString*)settingName tlsSettings:(NSDictionary*)tlsSettings;
 - (NSMutableDictionary*)runtimeTLSSettingsFromStoredTLSSettings:(NSDictionary*)tlsSettings outbound:(NSDictionary*)outbound settingName:(NSString*)settingName rejectsAllowInsecure:(BOOL)rejectsAllowInsecure;
@@ -135,6 +134,7 @@ static BOOL helperTunSessionActive = NO;
 static NSDictionary* helperTunSessionStatus = nil;
 static NSString* const kMinimumSupportedXrayTunVersion = @"26.1.23";
 static NSString* const kMinimumRemovedTLSAllowInsecureVersion = @"26.3.27";
+static NSString* const kMinimumRemovedLegacyOutboundNestingVersion = @"26.12.22";
 static int const kXrayTunFDTarget = 3;
 
 static NSString* const kStoredTunLeaseIdKey = @"xrayTunLeaseId";
@@ -1082,18 +1082,33 @@ static int normalizedExitCodeFromWaitStatus(int status) {
 }
 
 - (void)collectServerAddressesFromOutbound:(NSDictionary*)outbound into:(NSMutableArray<NSString*>*)serverAddresses {
-    NSArray* vnextList = outbound[@"settings"][@"vnext"];
+    NSDictionary* settings = [outbound[@"settings"] isKindOfClass:[NSDictionary class]] ? outbound[@"settings"] : nil;
+    if (settings == nil) {
+        return;
+    }
+    NSString* flatAddress = settings[@"address"] ?: settings[@"server"];
+    if ([flatAddress isKindOfClass:[NSString class]] && flatAddress.length > 0 && ![serverAddresses containsObject:flatAddress]) {
+        [serverAddresses addObject:flatAddress];
+    }
+    NSArray* vnextList = settings[@"vnext"];
     if ([vnextList isKindOfClass:[NSArray class]]) {
-        for (NSDictionary* vnextItem in vnextList) {
-            NSString* address = vnextItem[@"address"];
+        for (id candidate in vnextList) {
+            if (![candidate isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSString* address = ((NSDictionary*)candidate)[@"address"];
             if ([address isKindOfClass:[NSString class]] && address.length > 0 && ![serverAddresses containsObject:address]) {
                 [serverAddresses addObject:address];
             }
         }
     }
-    NSArray* serversList = outbound[@"settings"][@"servers"];
+    NSArray* serversList = settings[@"servers"];
     if ([serversList isKindOfClass:[NSArray class]]) {
-        for (NSDictionary* serverItem in serversList) {
+        for (id candidate in serversList) {
+            if (![candidate isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary* serverItem = (NSDictionary*)candidate;
             NSString* address = serverItem[@"address"] ?: serverItem[@"server"];
             if ([address isKindOfClass:[NSString class]] && address.length > 0 && ![serverAddresses containsObject:address]) {
                 [serverAddresses addObject:address];
@@ -2684,6 +2699,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
         }
     }
     BOOL rejectsTLSAllowInsecure = [self currentCoreRejectsTLSAllowInsecure];
+    BOOL rejectsLegacyOutboundNesting = [self currentCoreRejectsLegacyOutboundNesting];
     if (usebalance) {
         // if balancer is used, add all outbounds into config file, and add all tags to the balancer selector
         fullConfig[@"routing"][@"balancers"] = @[@{
@@ -2692,7 +2708,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
                                                      }];
         NSMutableArray* normalizedOutbounds = [[NSMutableArray alloc] init];
         for (NSDictionary* outbound in allUniqueTagOutboundDict.allValues) {
-            NSMutableDictionary* normalizedOutbound = [self runtimeOutboundFromStoredOutbound:outbound rejectsAllowInsecure:rejectsTLSAllowInsecure];
+            NSMutableDictionary* normalizedOutbound = [self runtimeOutboundFromStoredOutbound:outbound rejectsAllowInsecure:rejectsTLSAllowInsecure rejectsLegacyOutboundNesting:rejectsLegacyOutboundNesting];
             [normalizedOutbounds addObject:normalizedOutbound];
         }
         fullConfig[@"outbounds"] = normalizedOutbounds;
@@ -2700,7 +2716,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
         // otherwise, we convert all collected outbounds into an array
         NSMutableArray* normalizedOutbounds = [[NSMutableArray alloc] init];
         for (NSDictionary* outbound in configOutboundDict.allValues) {
-            NSMutableDictionary* normalizedOutbound = [self runtimeOutboundFromStoredOutbound:outbound rejectsAllowInsecure:rejectsTLSAllowInsecure];
+            NSMutableDictionary* normalizedOutbound = [self runtimeOutboundFromStoredOutbound:outbound rejectsAllowInsecure:rejectsTLSAllowInsecure rejectsLegacyOutboundNesting:rejectsLegacyOutboundNesting];
             [normalizedOutbounds addObject:normalizedOutbound];
         }
         fullConfig[@"outbounds"] = normalizedOutbounds;
@@ -2813,6 +2829,17 @@ static int normalizedExitCodeFromWaitStatus(int status) {
     return [detectedVersion compare:kMinimumRemovedTLSAllowInsecureVersion options:NSNumericSearch] != NSOrderedAscending;
 }
 
+- (BOOL)currentCoreRejectsLegacyOutboundNesting {
+    if (![self isCurrentCoreXray]) {
+        return NO;
+    }
+    NSString* detectedVersion = [self currentCoreSemanticVersion];
+    if (detectedVersion.length == 0) {
+        return YES;
+    }
+    return [detectedVersion compare:kMinimumRemovedLegacyOutboundNestingVersion options:NSNumericSearch] != NSOrderedAscending;
+}
+
 - (BOOL)isManagedProfileOutbound:(NSDictionary*)outbound {
     if (![outbound isKindOfClass:[NSDictionary class]]) {
         return NO;
@@ -2825,18 +2852,26 @@ static int normalizedExitCodeFromWaitStatus(int status) {
         return NO;
     }
     NSDictionary* settings = [outbound[@"settings"] isKindOfClass:[NSDictionary class]] ? outbound[@"settings"] : nil;
-    NSArray* vnext = [settings[@"vnext"] isKindOfClass:[NSArray class]] ? settings[@"vnext"] : nil;
-    if (vnext.count != 1) {
+    if (settings == nil) {
         return NO;
     }
-    return [ServerProfile profilesFromJson:outbound].count > 0;
+    if ([settings[@"vnext"] isKindOfClass:[NSArray class]] && [(NSArray*)settings[@"vnext"] count] != 1) {
+        return NO;
+    }
+    return [ServerProfile profilesFromJson:outbound].count == 1;
 }
 
-- (NSMutableDictionary*)runtimeOutboundFromStoredOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure {
-    if ([self isManagedProfileOutbound:outbound]) {
-        return [self runtimeManagedProfileOutbound:outbound rejectsAllowInsecure:rejectsAllowInsecure];
+- (NSMutableDictionary*)runtimeOutboundFromStoredOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure rejectsLegacyOutboundNesting:(BOOL)rejectsLegacyOutboundNesting {
+    BOOL isManaged = [self isManagedProfileOutbound:outbound];
+    BOOL didDropAdditionalEndpoints = NO;
+    NSMutableDictionary* normalizedOutbound = normalizedOutboundForXrayCore(outbound, rejectsLegacyOutboundNesting, &didDropAdditionalEndpoints);
+    if (didDropAdditionalEndpoints) {
+        [self appendRuntimeTLSWarning:[NSString stringWithFormat:@"WARN: Xray 26.12.22+ removed multi-server outbound arrays; using first server entry for outbound \"%@\".", outbound[@"tag"] ?: @""]];
     }
-    return [outbound mutableDeepCopy];
+    if (isManaged) {
+        return [self runtimeManagedProfileOutbound:normalizedOutbound rejectsAllowInsecure:rejectsAllowInsecure];
+    }
+    return normalizedOutbound;
 }
 
 - (NSMutableDictionary*)runtimeManagedProfileOutbound:(NSDictionary*)outbound rejectsAllowInsecure:(BOOL)rejectsAllowInsecure {
@@ -2901,7 +2936,7 @@ static int normalizedExitCodeFromWaitStatus(int status) {
 - (TLSCertSha256Endpoint*)tlsCertSha256EndpointForOutbound:(NSDictionary*)outbound settingName:(NSString*)settingName tlsSettings:(NSDictionary*)tlsSettings {
     NSDictionary* settings = [outbound[@"settings"] isKindOfClass:[NSDictionary class]] ? outbound[@"settings"] : nil;
     NSArray* vnext = [settings[@"vnext"] isKindOfClass:[NSArray class]] ? settings[@"vnext"] : nil;
-    NSDictionary* server = vnext.count > 0 && [vnext[0] isKindOfClass:[NSDictionary class]] ? vnext[0] : nil;
+    NSDictionary* server = (vnext.count > 0 && [vnext[0] isKindOfClass:[NSDictionary class]]) ? vnext[0] : settings;
     NSString* host = [server[@"address"] isKindOfClass:[NSString class]] ? server[@"address"] : @"";
     NSString* serverName = [tlsSettings[@"serverName"] isKindOfClass:[NSString class]] && [tlsSettings[@"serverName"] length] > 0 ? tlsSettings[@"serverName"] : host;
 

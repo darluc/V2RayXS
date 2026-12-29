@@ -1,5 +1,5 @@
 #!/bin/bash
-VERSION="26.3.27"
+VERSION="26.12.22"
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 BOLD='\033[1m'
@@ -27,7 +27,7 @@ case "$targetArch" in
 esac
 
 cd "$SRCROOT"
-output="v${VERSION}"
+existingVersion=""
 existingArch=""
 if [[ -f ./xray-core-bin/xray ]]; then
     archInfo=$(/usr/bin/lipo -info ./xray-core-bin/xray 2>/dev/null || true)
@@ -38,36 +38,44 @@ if [[ -f ./xray-core-bin/xray ]]; then
     fi
 
     if [[ "$existingArch" == "$coreArch" ]]; then
-        output=$(./xray-core-bin/xray --version)
+        output=$(./xray-core-bin/xray --version 2>/dev/null || true)
+        existingVersion=$(printf '%s\n' "$output" | awk 'NR==1 {print $2}')
     fi
 fi
-existingVersion=${output:5:${#VERSION}}
 
 if [[ "$VERSION" != "$existingVersion" ]] || [[ "$existingArch" != "$coreArch" ]]; then
     getCore=0
     [ -d "xray-core-bin" ] && rm -rf xray-core-bin
     mkdir -p xray-core-bin
     cd xray-core-bin
-    curl -s -L -o xray-macos.zip https://github.com/XTLS/Xray-core/releases/download/v${VERSION}/Xray-macos-${archName}.zip
-    if [[ $? == 0 ]]; then
-        unzip -o xray-macos.zip
+    if curl -f -s -L -o xray-macos.zip "https://github.com/XTLS/Xray-core/releases/download/v${VERSION}/Xray-macos-${archName}.zip" && unzip -o xray-macos.zip && [[ -f ./xray ]]; then
         getCore=1
     else
-        unzip -o ~/Downloads/xray-macos.zip
-        if [[ $? != 0 ]]; then
-            getCore=0
-        else
-            chmod +x xray-macos/xray
-            output=$(xray-macos/xray --version)
-            existingVersion=${output:5:${#VERSION}}
+        if unzip -o ~/Downloads/xray-macos.zip; then
+            if [[ -f ./xray ]]; then
+                chmod +x ./xray
+                output=$(./xray --version 2>/dev/null || true)
+                existingVersion=$(printf '%s\n' "$output" | awk 'NR==1 {print $2}')
+            elif [[ -f ./xray-macos/xray ]]; then
+                chmod +x ./xray-macos/xray
+                output=$(./xray-macos/xray --version 2>/dev/null || true)
+                existingVersion=$(printf '%s\n' "$output" | awk 'NR==1 {print $2}')
+                if [[ "$VERSION" == "$existingVersion" ]]; then
+                    mv ./xray-macos/* ./
+                fi
+            else
+                existingVersion=""
+            fi
             echo "existingVersion ${existingVersion}"
-            if [[ "$VERSION" != "$existingVersion" ]]; then
+            if [[ "$VERSION" != "$existingVersion" ]] || [[ ! -f ./xray ]]; then
                 echo "${RED}xray-macos.zip in the Downloads folder does not contain version ${VERSION}."
                 echo "下载文件夹里的xray-macos.zip不是${VERSION}版本。${NORMAL}"
                 getCore=0
             else
                 getCore=1
             fi
+        else
+            getCore=0
         fi
     fi
     if [[ $getCore == 0 ]]; then
@@ -77,7 +85,7 @@ if [[ "$VERSION" != "$existingVersion" ]] || [[ "$existingArch" != "$coreArch" ]
         exit 1
     fi
     chmod +x ./xray
-    rm -r xray-*
+    rm -rf xray-macos.zip xray-macos
 else
     exit 0
 fi

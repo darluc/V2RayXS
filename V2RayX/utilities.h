@@ -33,7 +33,7 @@
 
 #define RESERVED_TAGS (@[@"main", @"direct", @"decline", @"balance"])
 
-#define SUPPORTED_SS_SECURITY (@[@"aes-256-cfb",@"aes-128-cfb",@"chacha20",@"chacha20-ietf",@"aes-256-gcm",@"aes-128-gcm",@"chacha20-poly1305", @"chacha20-ietf-poly1305"])
+#define SUPPORTED_SS_SECURITY (@[@"aes-256-cfb",@"aes-128-cfb",@"chacha20",@"chacha20-ietf",@"aes-256-gcm",@"aes-128-gcm",@"chacha20-poly1305",@"chacha20-ietf-poly1305",@"xchacha20-poly1305",@"xchacha20-ietf-poly1305",@"2022-blake3-aes-128-gcm",@"2022-blake3-aes-256-gcm",@"2022-blake3-chacha20-poly1305",@"none",@"plain"])
 
 #define EMPTY_DICT ([[NSMutableDictionary alloc] init])
 #define EMPTY_IMPORT_RESULT ([@{@"vmess": @[], @"other": @[], @"rules":@[]} mutableDeepCopy])
@@ -46,6 +46,8 @@
 NSUInteger searchInArray(NSString* str, NSArray* array);
 NSMutableDictionary* normalizedStreamSettingsForXray(NSDictionary* streamSettings);
 NSMutableDictionary* normalizedStreamSettingsForXrayForCore(NSDictionary* streamSettings, BOOL rejectsTLSAllowInsecure);
+NSMutableDictionary* normalizedOutboundSettingsForXrayCore(NSString* protocol, NSDictionary* settings, BOOL flattenLegacyOutboundSettings, BOOL* _Nullable didDropAdditionalEndpoints);
+NSMutableDictionary* normalizedOutboundForXrayCore(NSDictionary* outbound, BOOL flattenLegacyOutboundSettings, BOOL* _Nullable didDropAdditionalEndpoints);
 
 
 #endif /* utilities_h */

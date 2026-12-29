@@ -179,19 +179,14 @@ Next, I will try to introduce how to import `Trojan` outbounds in V2RayXS and ma
         {
             "protocol": "trojan",
             "settings": {
-                "servers": [
-                    {
-                        "address": "example.com",  // your domain name or server IP
-                        "flow": "xtls-rprx-direct",  // Linux or android can be changed to "xtls-rprx-splice"
-                        "port": 443,
-                        "password": "your_password"  // your password
-                    }
-                ]
+                "address": "example.com",  // your domain name or server IP
+                "port": 443,
+                "password": "your_password"  // your password
             },
             "streamSettings": {
                 "network": "tcp",
-                "security": "xtls",
-                "xtlsSettings": {
+                "security": "tls",
+                "tlsSettings": {
                     "serverName": "example.com"  // your domain name
                 }
             }
@@ -206,19 +201,14 @@ Next, I will try to introduce how to import `Trojan` outbounds in V2RayXS and ma
 {
     "protocol": "trojan",
     "settings": {
-        "servers": [
-            {
-                "address": "example.com",
-                "flow": "xtls-rprx-direct",
-                "port": 443,
-                "password": "your_password"
-            }
-        ]
+        "address": "example.com",
+        "port": 443,
+        "password": "your_password"
     },
     "streamSettings": {
         "network": "tcp",
-        "security": "xtls",
-        "xtlsSettings": {
+        "security": "tls",
+        "tlsSettings": {
             "serverName": "example.com"
         }
     }
@@ -232,19 +222,14 @@ Next, I will try to introduce how to import `Trojan` outbounds in V2RayXS and ma
     "tag" : "⭐️ MyTrojanNode",
     "protocol": "trojan",
     "settings": {
-        "servers": [
-            {
-                "address": "example.com",
-                "flow": "xtls-rprx-direct",
-                "port": 443,
-                "password": "your_password"
-            }
-        ]
+        "address": "example.com",
+        "port": 443,
+        "password": "your_password"
     },
     "streamSettings": {
         "network": "tcp",
-        "security": "xtls",
-        "xtlsSettings": {
+        "security": "tls",
+        "tlsSettings": {
             "serverName": "example.com"
         }
     }

@@ -131,22 +131,14 @@
              @"sendThrough": @"0.0.0.0",
              @"protocol": @"shadowsocks",
              @"settings": @{
-                     @"servers": @[
-                             @{
-                                 @"address": jsonObject[@"server"],
-                                 @"port": jsonObject[@"server_port"],
-                                 @"method": jsonObject[@"method"],
-                                 @"password": jsonObject[@"password"],
-                                 }
-                             ]
+                     @"address": jsonObject[@"server"],
+                     @"port": jsonObject[@"server_port"],
+                     @"method": jsonObject[@"method"],
+                     @"password": jsonObject[@"password"],
                      },
              @"tag": [NSString stringWithFormat:@"%@:%@",jsonObject[@"server"],jsonObject[@"server_port"]],
              @"streamSettings": @{},
-             @"mux": @{}
          } mutableDeepCopy];
-        if (jsonObject[@"ota"]) {
-            ssOutbound[@"settings"][@"servers"][0][@"ota"] = jsonObject[@"ota"];
-        }
         if (jsonObject[@"tag"] && [jsonObject[@"tag"] isKindOfClass:[NSString class]] && [jsonObject[@"tag"] length] ) {
             ssOutbound[@"tag"] = jsonObject[@"tag"];
         }
@@ -235,8 +227,13 @@
             if (!protocol) {
                 continue;
             }
-            if ([@"vmess" isEqualToString:outboundJSON[@"protocol"]]) {
-                [result[@"vmess"] addObject:[ServerProfile profilesFromJson:outboundJSON][0]];
+            if (([@"vmess" isEqualToString:protocol] || [@"vless" isEqualToString:protocol]) && !outboundJSON[@"x-ignore-node"]) {
+                NSArray* parsedProfiles = [ServerProfile profilesFromJson:outboundJSON];
+                if (parsedProfiles.count > 0) {
+                    [result[@"vmess"] addObjectsFromArray:parsedProfiles];
+                } else {
+                    [result[@"other"] addObject:outboundJSON];
+                }
             } else {
                 [result[@"other"] addObject:outboundJSON];
             }
@@ -258,29 +255,10 @@
             }
         }
         if (jsonObject[@"server"] && jsonObject[@"server_port"] && jsonObject[@"password"] && jsonObject[@"method"] && [SUPPORTED_SS_SECURITY indexOfObject:jsonObject[@"method"]] != NSNotFound) {
-            NSMutableDictionary* ssOutbound = [@{
-                                                 @"sendThrough": @"0.0.0.0",
-                                                 @"protocol": @"shadowsocks",
-                                                 @"settings": @{
-                                                         @"servers": @[
-                                                                 @{
-                                                                     @"address": jsonObject[@"server"],
-                                                                     @"port": jsonObject[@"server_port"],
-                                                                     @"method": jsonObject[@"method"],
-                                                                     @"password": jsonObject[@"password"],
-                                                                     }
-                                                                 ]
-                                                         },
-                                                 @"tag": [NSString stringWithFormat:@"%@:%@",jsonObject[@"server"],jsonObject[@"server_port"]],
-                                                 @"streamSettings": @{},
-                                                 @"mux": @{}
-                                                 } mutableDeepCopy];
-            if ([jsonObject[@"fast_open"] isKindOfClass:[NSNumber class]]) {
-                ssOutbound[@"streamSettings"] =[@{ @"sockopt": @{
-                                                           @"tcpFastOpen": jsonObject[@"fast_open"]
-                                                           }} mutableDeepCopy];
+            NSMutableDictionary* ssOutbound = [ConfigImporter ssOutboundFromSSConfig:jsonObject];
+            if (ssOutbound) {
+                [result[@"other"] addObject:ssOutbound];
             }
-            [result[@"other"] addObject:ssOutbound];
         }
     }
     return result;
@@ -502,7 +480,7 @@
     newProfile.outboundTag = nilCoalescing([url.fragment stringByRemovingPercentEncoding], @"VLESS");
     
 //    newProfile.alterId = [nilCoalescing([sharedServer objectForKey:@"aid"], @0) intValue];
-    NSDictionary *netWorkDict = @{@"tcp": @0, @"kcp": @1, @"ws":@2, @"http":@3, @"quic":@4, @"grpc":@5 };
+    NSDictionary *netWorkDict = @{@"tcp": @0, @"raw": @0, @"kcp": @1, @"ws":@2, @"http":@3, @"quic":@4, @"grpc":@5, @"httpupgrade":@6, @"xhttp":@7, @"splithttp":@7 };
  
     if ([sharedServer objectForKey:@"type"] && [netWorkDict objectForKey:[sharedServer objectForKey:@"type"]]) {
         newProfile.network = [netWorkDict[sharedServer[@"type"]] intValue];

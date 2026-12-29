@@ -66,18 +66,12 @@
     _outbounds = [[NSMutableArray alloc] init];
     
     for (NSDictionary *p in _appDelegate.profiles) {
-        // this old conditions is [@"vmess" isEqualToString:p[@"protocol"]] && [p[@"settings"][@"vnext"] count] == 1
-        // NSLog(@"protocol: %@", p[@"protocol"]);
-        // add `x-ignore-node` field, avoid destroying the custom outbounds vless config
-        BOOL isIgnoreNode = NO;
-        if ([p objectForKey:@"x-ignore-node"]) {
-            isIgnoreNode = YES;
-        }
-        if (([@"vmess" isEqualToString:p[@"protocol"]] || [@"vless" isEqualToString:p[@"protocol"]]) &&
-            [p[@"settings"][@"vnext"] count] == 1 &&
-            !isIgnoreNode
-        ) {
-            [_profiles addObject:[ServerProfile profilesFromJson:p][0]];
+        BOOL isManaged = _appDelegate != nil ? [_appDelegate isManagedProfileOutbound:p] : (p[@"x-ignore-node"] == nil && [ServerProfile profilesFromJson:p].count == 1);
+        if (isManaged) {
+            NSArray *parsed = [ServerProfile profilesFromJson:p];
+            if (parsed.count > 0) {
+                [_profiles addObject:parsed[0]];
+            }
         }
     }
     for (NSDictionary *p in _appDelegate.customOutbounds) {

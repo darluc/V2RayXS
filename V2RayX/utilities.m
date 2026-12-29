@@ -148,3 +148,156 @@ NSMutableDictionary* normalizedStreamSettingsForXrayForCore(NSDictionary* stream
 
     return normalized;
 }
+
+static id deepCopyJSONValue(id value) {
+    if ([value isKindOfClass:[NSDictionary class]] || [value isKindOfClass:[NSArray class]]) {
+        return [value mutableDeepCopy];
+    }
+    return value;
+}
+
+static void copyObjectValueIfPresent(NSDictionary* source, NSMutableDictionary* destination, NSString* key) {
+    id value = source[key];
+    if (value != nil && value != [NSNull null]) {
+        destination[key] = deepCopyJSONValue(value);
+    }
+}
+
+NSMutableDictionary* normalizedOutboundSettingsForXrayCore(NSString* protocol, NSDictionary* settings, BOOL flattenLegacyOutboundSettings, BOOL* _Nullable didDropAdditionalEndpoints) {
+    if (didDropAdditionalEndpoints != NULL) {
+        *didDropAdditionalEndpoints = NO;
+    }
+
+    NSMutableDictionary* normalizedSettings = [settings isKindOfClass:[NSDictionary class]] ? [settings mutableDeepCopy] : [[NSMutableDictionary alloc] init];
+    if (!flattenLegacyOutboundSettings) {
+        return normalizedSettings;
+    }
+
+    NSString* normalizedProtocol = [trimmedStringValue(protocol) lowercaseString];
+
+    if ([normalizedProtocol isEqualToString:@"vless"] || [normalizedProtocol isEqualToString:@"vmess"]) {
+        if ([normalizedSettings[@"vnext"] isKindOfClass:[NSArray class]]) {
+            NSArray* vnext = normalizedSettings[@"vnext"];
+            [normalizedSettings removeObjectForKey:@"vnext"];
+            if (vnext.count > 1 && didDropAdditionalEndpoints != NULL) {
+                *didDropAdditionalEndpoints = YES;
+            }
+            NSDictionary* firstServer = (vnext.count > 0 && [vnext[0] isKindOfClass:[NSDictionary class]]) ? vnext[0] : nil;
+            if (firstServer != nil) {
+                copyObjectValueIfPresent(firstServer, normalizedSettings, @"address");
+                copyObjectValueIfPresent(firstServer, normalizedSettings, @"port");
+                NSArray* users = [firstServer[@"users"] isKindOfClass:[NSArray class]] ? firstServer[@"users"] : nil;
+                if (users.count > 1 && didDropAdditionalEndpoints != NULL) {
+                    *didDropAdditionalEndpoints = YES;
+                }
+                NSDictionary* firstUser = (users.count > 0 && [users[0] isKindOfClass:[NSDictionary class]]) ? users[0] : nil;
+                if (firstUser != nil) {
+                    if ([normalizedProtocol isEqualToString:@"vless"]) {
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"id");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"level");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"email");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"reverse");
+                        NSString* encryption = trimmedStringValue(firstUser[@"encryption"]);
+                        normalizedSettings[@"encryption"] = encryption.length > 0 ? encryption : @"none";
+                        NSString* flow = trimmedStringValue(firstUser[@"flow"]);
+                        if (flow.length > 0) {
+                            normalizedSettings[@"flow"] = flow;
+                        } else {
+                            [normalizedSettings removeObjectForKey:@"flow"];
+                        }
+                    } else {
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"id");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"level");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"email");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"experiments");
+                        copyObjectValueIfPresent(firstUser, normalizedSettings, @"security");
+                    }
+                }
+            }
+        }
+
+        if ([normalizedProtocol isEqualToString:@"vmess"]) {
+            [normalizedSettings removeObjectForKey:@"alterId"];
+        } else {
+            NSString* flow = trimmedStringValue(normalizedSettings[@"flow"]);
+            if (flow.length > 0) {
+                normalizedSettings[@"flow"] = flow;
+            } else {
+                [normalizedSettings removeObjectForKey:@"flow"];
+            }
+            NSString* encryption = trimmedStringValue(normalizedSettings[@"encryption"]);
+            normalizedSettings[@"encryption"] = encryption.length > 0 ? encryption : @"none";
+        }
+    } else if ([normalizedProtocol isEqualToString:@"shadowsocks"] || [normalizedProtocol isEqualToString:@"trojan"]) {
+        if ([normalizedSettings[@"servers"] isKindOfClass:[NSArray class]]) {
+            NSArray* servers = normalizedSettings[@"servers"];
+            [normalizedSettings removeObjectForKey:@"servers"];
+            if (servers.count > 1 && didDropAdditionalEndpoints != NULL) {
+                *didDropAdditionalEndpoints = YES;
+            }
+            NSDictionary* firstServer = (servers.count > 0 && [servers[0] isKindOfClass:[NSDictionary class]]) ? servers[0] : nil;
+            if (firstServer != nil) {
+                for (NSString* key in firstServer) {
+                    if ([key isEqualToString:@"ota"] || [key isEqualToString:@"users"]) {
+                        continue;
+                    }
+                    copyObjectValueIfPresent(firstServer, normalizedSettings, key);
+                }
+            }
+        }
+        if ([normalizedProtocol isEqualToString:@"shadowsocks"]) {
+            [normalizedSettings removeObjectForKey:@"ota"];
+        }
+    } else if ([normalizedProtocol isEqualToString:@"socks"] || [normalizedProtocol isEqualToString:@"http"]) {
+        if ([normalizedSettings[@"servers"] isKindOfClass:[NSArray class]]) {
+            NSArray* servers = normalizedSettings[@"servers"];
+            [normalizedSettings removeObjectForKey:@"servers"];
+            if (servers.count > 1 && didDropAdditionalEndpoints != NULL) {
+                *didDropAdditionalEndpoints = YES;
+            }
+            NSDictionary* firstServer = (servers.count > 0 && [servers[0] isKindOfClass:[NSDictionary class]]) ? servers[0] : nil;
+            if (firstServer != nil) {
+                for (NSString* key in firstServer) {
+                    if ([key isEqualToString:@"users"]) {
+                        continue;
+                    }
+                    copyObjectValueIfPresent(firstServer, normalizedSettings, key);
+                }
+                NSArray* users = [firstServer[@"users"] isKindOfClass:[NSArray class]] ? firstServer[@"users"] : nil;
+                if (users.count > 1 && didDropAdditionalEndpoints != NULL) {
+                    *didDropAdditionalEndpoints = YES;
+                }
+                NSDictionary* firstUser = (users.count > 0 && [users[0] isKindOfClass:[NSDictionary class]]) ? users[0] : nil;
+                if (firstUser != nil) {
+                    copyObjectValueIfPresent(firstUser, normalizedSettings, @"user");
+                    copyObjectValueIfPresent(firstUser, normalizedSettings, @"pass");
+                    copyObjectValueIfPresent(firstUser, normalizedSettings, @"level");
+                    copyObjectValueIfPresent(firstUser, normalizedSettings, @"email");
+                }
+            }
+        }
+        [normalizedSettings removeObjectForKey:@"users"];
+    }
+
+    return normalizedSettings;
+}
+
+NSMutableDictionary* normalizedOutboundForXrayCore(NSDictionary* outbound, BOOL flattenLegacyOutboundSettings, BOOL* _Nullable didDropAdditionalEndpoints) {
+    if (didDropAdditionalEndpoints != NULL) {
+        *didDropAdditionalEndpoints = NO;
+    }
+
+    NSMutableDictionary* normalized = [outbound isKindOfClass:[NSDictionary class]] ? [outbound mutableDeepCopy] : [[NSMutableDictionary alloc] init];
+    if ([normalized[@"settings"] isKindOfClass:[NSDictionary class]]) {
+        normalized[@"settings"] = normalizedOutboundSettingsForXrayCore(normalized[@"protocol"], normalized[@"settings"], flattenLegacyOutboundSettings, didDropAdditionalEndpoints);
+    }
+
+    if (flattenLegacyOutboundSettings && [normalized[@"mux"] isKindOfClass:[NSDictionary class]]) {
+        NSDictionary* mux = normalized[@"mux"];
+        if (mux.count == 0 || (mux[@"enabled"] != nil && ![mux[@"enabled"] boolValue])) {
+            [normalized removeObjectForKey:@"mux"];
+        }
+    }
+
+    return normalized;
+}

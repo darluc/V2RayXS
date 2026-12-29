@@ -260,8 +260,7 @@
                                     @"protocol": @"protocol name",
                                     @"settings": @{},
                                     @"tag": tagName,
-                                    @"streamSettings": @{},
-                                    @"mux": @{}
+                                    @"streamSettings": @{}
                                     }];
         if (_selectedOutbound == -1) {
             _selectedOutbound = 0;

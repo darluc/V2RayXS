@@ -17,7 +17,7 @@
         [self setPort:10086];
         [self setUserId:@"00000000-0000-0000-0000-000000000000"];
         [self setUserEncryption:@"none"];
-        [self setAlterId:64];
+        [self setAlterId:0];
         [self setLevel:0];
         [self setOutboundTag:@"test server"];
         [self setFlow:none_flow];
@@ -94,42 +94,82 @@
 }
 
 + (NSArray*)profilesFromJson:(NSDictionary*)outboundJson {
+    if (![outboundJson isKindOfClass:[NSDictionary class]]) {
+        return @[];
+    }
     // this old: || ![outboundJson[@"protocol"] isEqualToString:@"vmess"]
     if (![outboundJson[@"protocol"] isKindOfClass:[NSString class]] || (
                                                                         ![outboundJson[@"protocol"] isEqualToString:@"vmess"] && ![outboundJson[@"protocol"] isEqualToString:@"vless"]         )) {
         return @[];
     }
-    NSMutableArray* profiles = [[NSMutableArray alloc] init];
-    NSString* sendThrough = nilCoalescing(outboundJson[@"sendThrough"], @"0.0.0.0");
-    if (![[outboundJson valueForKeyPath:@"settings.vnext"] isKindOfClass:[NSArray class]]) {
+    NSDictionary* settings = [outboundJson[@"settings"] isKindOfClass:[NSDictionary class]] ? outboundJson[@"settings"] : nil;
+    if (settings == nil) {
         return @[];
     }
-    for (NSDictionary* vnext in [outboundJson valueForKeyPath:@"settings.vnext"]) {
+    NSMutableArray* profiles = [[NSMutableArray alloc] init];
+    NSString* sendThrough = nilCoalescing(outboundJson[@"sendThrough"], @"0.0.0.0");
+    if ([settings[@"vnext"] isKindOfClass:[NSArray class]]) {
+        for (id candidate in settings[@"vnext"]) {
+            if (![candidate isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary* vnext = (NSDictionary*)candidate;
+            if (![vnext[@"users"] isKindOfClass:[NSArray class]] || [vnext[@"users"] count] == 0) {
+                continue;
+            }
+            if (![vnext[@"users"][0] isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            NSDictionary* user = vnext[@"users"][0];
+            ServerProfile* profile = [[ServerProfile alloc] init];
+            profile.protocol = searchInArray(outboundJson[@"protocol"], PROTOCOL_LIST);
+            profile.address = nilCoalescing(vnext[@"address"], @"127.0.0.1");
+            profile.outboundTag = nilCoalescing(outboundJson[@"tag"], @"");
+            profile.port = [vnext[@"port"] unsignedIntegerValue];
+            profile.userId = nilCoalescing(user[@"id"], @"23ad6b10-8d1a-40f7-8ad0-e3e35cd38287");
+            profile.userEncryption = nilCoalescing(user[@"encryption"], @"none");
+            profile.alterId = [user[@"alterId"] unsignedIntegerValue];
+            profile.level = [user[@"level"] unsignedIntegerValue];
+            profile.flow = searchInArray(user[@"flow"], VLESS_FLOW_LIST);
+            NSString* securityValue = user[@"security"] != nil ? user[@"security"] : settings[@"security"];
+            profile.security = searchInArray(securityValue, VMESS_SECURITY_LIST);
+            if ([outboundJson[@"streamSettings"] isKindOfClass:[NSDictionary class]]) {
+                profile->streamSettings = outboundJson[@"streamSettings"];
+                profile.network = searchInArray(outboundJson[@"streamSettings"][@"network"], NETWORK_LIST);
+            }
+            if ([outboundJson[@"mux"] isKindOfClass:[NSDictionary class]]) {
+                profile->muxSettings = outboundJson[@"mux"];
+            }
+            profile.sendThrough = sendThrough;
+            [profiles addObject:profile];
+        }
+        return profiles;
+    }
+
+    if ([settings[@"address"] isKindOfClass:[NSString class]] && (settings[@"port"] != nil || [settings[@"id"] isKindOfClass:[NSString class]])) {
         ServerProfile* profile = [[ServerProfile alloc] init];
         profile.protocol = searchInArray(outboundJson[@"protocol"], PROTOCOL_LIST);
-        profile.address = nilCoalescing(vnext[@"address"], @"127.0.0.1");
+        profile.address = nilCoalescing(settings[@"address"], @"127.0.0.1");
         profile.outboundTag = nilCoalescing(outboundJson[@"tag"], @"");
-        profile.port = [vnext[@"port"] unsignedIntegerValue];
-        if (![vnext[@"users"] isKindOfClass:[NSArray class]] || [vnext[@"users"] count] == 0) {
-            continue;
-        }
-        profile.userId = nilCoalescing(vnext[@"users"][0][@"id"], @"23ad6b10-8d1a-40f7-8ad0-e3e35cd38287");
-        profile.userEncryption = nilCoalescing(vnext[@"users"][0][@"encryption"], @"none");
-        profile.alterId = [vnext[@"users"][0][@"alterId"] unsignedIntegerValue];
-        profile.level = [vnext[@"users"][0][@"level"] unsignedIntegerValue];
-        profile.flow = searchInArray(vnext[@"users"][0][@"flow"], VLESS_FLOW_LIST);
-        profile.security = searchInArray(vnext[@"users"][0][@"security"], VMESS_SECURITY_LIST);
-        if (outboundJson[@"streamSettings"] != nil) {
+        profile.port = [settings[@"port"] unsignedIntegerValue];
+        profile.userId = nilCoalescing(settings[@"id"], @"23ad6b10-8d1a-40f7-8ad0-e3e35cd38287");
+        profile.userEncryption = nilCoalescing(settings[@"encryption"], @"none");
+        profile.alterId = [settings[@"alterId"] unsignedIntegerValue];
+        profile.level = [settings[@"level"] unsignedIntegerValue];
+        profile.flow = searchInArray(settings[@"flow"], VLESS_FLOW_LIST);
+        profile.security = searchInArray(settings[@"security"], VMESS_SECURITY_LIST);
+        if ([outboundJson[@"streamSettings"] isKindOfClass:[NSDictionary class]]) {
             profile->streamSettings = outboundJson[@"streamSettings"];
             profile.network = searchInArray(outboundJson[@"streamSettings"][@"network"], NETWORK_LIST);
         }
-        if (outboundJson[@"mux"] != nil) {
+        if ([outboundJson[@"mux"] isKindOfClass:[NSDictionary class]]) {
             profile->muxSettings = outboundJson[@"mux"];
         }
         profile.sendThrough = sendThrough;
-        [profiles addObject:profile];
+        return @[profile];
     }
-    return profiles;
+
+    return @[];
 }
 
 + (ServerProfile* _Nullable )readFromAnOutboundDic:(NSDictionary*)outDict {
@@ -163,29 +203,23 @@
 - (NSMutableDictionary*)outboundProfile {
     NSMutableDictionary* fullStreamSettings = normalizedStreamSettingsForXray(streamSettings);
     fullStreamSettings[@"network"] = NETWORK_LIST[network];
-    NSMutableDictionary* user = [@{
-        @"id": userId != nil ? [userId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]: @"",
+    NSString* trimmedAddress = address != nil ? [address stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : @"";
+    NSString* trimmedUserId = userId != nil ? [userId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] : @"";
+    NSMutableDictionary* settings = [@{
+        @"address": trimmedAddress,
+        @"port": [NSNumber numberWithUnsignedInteger:port],
+        @"id": trimmedUserId,
         @"level": [NSNumber numberWithUnsignedInteger:level],
     } mutableCopy];
     if (protocol == vmess) {
-        user[@"alterId"] = [NSNumber numberWithUnsignedInteger:alterId];
-        user[@"security"] = VMESS_SECURITY_LIST[security];
-    } else {
-        user[@"flow"] = VLESS_FLOW_LIST[flow];
-        user[@"encryption"] = nilCoalescing(userEncryption, @"none");
-    }
-
-    NSMutableDictionary* settings = [@{
-        @"vnext": @[
-                @{
-                    @"address": nilCoalescing([address stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] , @""),
-                    @"port": [NSNumber numberWithUnsignedInteger:port],
-                    @"users": @[user]
-                }
-        ]
-    } mutableCopy];
-    if (protocol == vmess) {
         settings[@"security"] = VMESS_SECURITY_LIST[security];
+    } else {
+        NSString* flowValue = VLESS_FLOW_LIST[flow];
+        if (flowValue.length > 0) {
+            settings[@"flow"] = flowValue;
+        }
+        NSString* trimmedEncryption = [userEncryption isKindOfClass:[NSString class]] ? [userEncryption stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+        settings[@"encryption"] = trimmedEncryption.length > 0 ? trimmedEncryption : @"none";
     }
 
     NSMutableDictionary* result = [@{

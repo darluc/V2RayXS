@@ -101,6 +101,8 @@ pid_t spawnDetachedProcess(NSString* launchPath, NSArray<NSString*>* arguments);
 - (BOOL)currentCoreSupportsXrayTun;
 - (NSString*)currentCoreSemanticVersion;
 - (BOOL)currentCoreRejectsTLSAllowInsecure;
+- (BOOL)currentCoreRejectsLegacyOutboundNesting;
+- (BOOL)isManagedProfileOutbound:(NSDictionary*)outbound;
 - (NSString*)availableUtunName;
 - (BOOL)shouldMaintainTunRoutingSession;
 - (BOOL)hasActiveTunRoutingSession;
