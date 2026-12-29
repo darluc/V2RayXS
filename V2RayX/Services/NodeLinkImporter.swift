@@ -607,6 +607,7 @@ enum NodeLinkImporter {
 
             let domains = stringArray(raw["domain"])
             let ips = stringArray(raw["ip"])
+            let processes = stringArray(raw["process"])
             let port: String
             if let p = raw["port"] as? String {
                 port = p
@@ -620,14 +621,14 @@ enum NodeLinkImporter {
             let protocols = stringArray(raw["protocol"])
 
             let isCatchAll = idx == rawRules.count - 1
-                && domains.isEmpty && ips.isEmpty && inboundTags.isEmpty && protocols.isEmpty
+                && domains.isEmpty && ips.isEmpty && processes.isEmpty && inboundTags.isEmpty && protocols.isEmpty
                 && (port == "0-65535" || port.isEmpty)
             if isCatchAll {
                 finalTarget = target
                 continue
             }
 
-            if domains.isEmpty && ips.isEmpty && port.isEmpty && network.isEmpty && inboundTags.isEmpty && protocols.isEmpty {
+            if domains.isEmpty && ips.isEmpty && processes.isEmpty && port.isEmpty && network.isEmpty && inboundTags.isEmpty && protocols.isEmpty {
                 continue
             }
 
@@ -636,6 +637,7 @@ enum NodeLinkImporter {
                 isEnabled: true,
                 domains: domains,
                 ips: ips,
+                processes: processes,
                 port: port,
                 network: network,
                 inboundTags: inboundTags,

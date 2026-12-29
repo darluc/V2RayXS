@@ -13,7 +13,8 @@ V2RayXS 2.0 is a native **Swift + SwiftUI + AppKit** macOS menu-bar gateway for 
   - **Custom Config Files**: keep standalone full Xray JSON files selectable as primary targets.
 - **Routing**
   - **Routing Groups** (`group/<slug>`): pool nodes across enabled providers with optional regex/keyword filters and balancing strategies (`Least Ping` via Xray Observatory, `Round Robin`, `Random`, `Manual Pin`).
-  - **Routing Profiles & Rules**: ships with built-in `Bypass CN & Private & Apple`, `Global Proxy`, and `Direct All` profiles plus custom ordered rules (`Domain/Geosite`, `IP/GeoIP`, `Port`, `Network`, `InboundTag`, `Protocol` -> `Main Target` / `Direct` / `Block` / any `Routing Group` / any `Node`).
+  - **Routing Profiles & Rules**: ships with built-in `Bypass CN & Private & Apple`, `Global Proxy`, and `Direct All` profiles plus custom ordered rules (`App/Process`, `Domain/Geosite`, `IP/GeoIP`, `Port`, `Network`, `InboundTag`, `Protocol` -> `Main Target` / `Direct` / `Block` / any `Routing Group` / any `Node`).
+  - **Per-Application & Process Routing**: pick macOS `.app` bundles (automatically matched as `/Applications/App.app/` to cover the app and its helper subprocesses), exact binary paths, running apps, or process names (`curl`, `git-remote-https`, `self/`). Best used with TUN mode (or apps routed through the local SOCKS/HTTP listener).
   - **DNS & PAC**: configure DNS servers and manage local PAC templates (`${V2RAYXS_SOCKS}` / `${V2RAYXS_HTTP}` placeholders served at `http://127.0.0.1:8070/proxy.pac`).
 - **Xray-core `v26.12.22` Ready**
   - Emits flat `settings` outbounds (no removed `settings.vnext` / `settings.servers` nesting or legacy `alterId` / `ota`).

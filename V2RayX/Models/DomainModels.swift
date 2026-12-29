@@ -558,14 +558,63 @@ struct RoutingRule: Codable, Identifiable, Hashable {
     var isEnabled: Bool = true
     var domains: [String] = []
     var ips: [String] = []
+    var processes: [String] = []
     var port: String = ""
     var network: String = ""
     var inboundTags: [String] = []
     var protocols: [String] = []
     var target: RoutingTarget = .main
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, isEnabled, domains, ips, processes, port, network, inboundTags, protocols, target
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        isEnabled: Bool = true,
+        domains: [String] = [],
+        ips: [String] = [],
+        processes: [String] = [],
+        port: String = "",
+        network: String = "",
+        inboundTags: [String] = [],
+        protocols: [String] = [],
+        target: RoutingTarget = .main
+    ) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.domains = domains
+        self.ips = ips
+        self.processes = processes
+        self.port = port
+        self.network = network
+        self.inboundTags = inboundTags
+        self.protocols = protocols
+        self.target = target
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.domains = try container.decodeIfPresent([String].self, forKey: .domains) ?? []
+        self.ips = try container.decodeIfPresent([String].self, forKey: .ips) ?? []
+        self.processes = try container.decodeIfPresent([String].self, forKey: .processes) ?? []
+        self.port = try container.decodeIfPresent(String.self, forKey: .port) ?? ""
+        self.network = try container.decodeIfPresent(String.self, forKey: .network) ?? ""
+        self.inboundTags = try container.decodeIfPresent([String].self, forKey: .inboundTags) ?? []
+        self.protocols = try container.decodeIfPresent([String].self, forKey: .protocols) ?? []
+        self.target = try container.decodeIfPresent(RoutingTarget.self, forKey: .target) ?? .main
+    }
+
     var summary: String {
         var parts: [String] = []
+        if !processes.isEmpty {
+            parts.append("proc(\(processes.count))")
+        }
         if !domains.isEmpty {
             parts.append("domain(\(domains.count))")
         }

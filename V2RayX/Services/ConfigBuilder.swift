@@ -185,6 +185,9 @@ enum ConfigBuilder {
             let ips = rule.ips.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             if !ips.isEmpty { r["ip"] = ips; hasMatcher = true }
 
+            let procs = normalizeProcessMatchers(rule.processes)
+            if !procs.isEmpty { r["process"] = procs; hasMatcher = true }
+
             let port = rule.port.trimmingCharacters(in: .whitespacesAndNewlines)
             if !port.isEmpty { r["port"] = port; hasMatcher = true }
 
@@ -311,6 +314,48 @@ enum ConfigBuilder {
             serverHosts: serverHosts,
             warnings: warnings
         )
+    }
+
+    // MARK: - Process Rule Normalization
+
+    static func normalizeProcessMatchers(_ rawList: [String]) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+
+        func appendUnique(_ value: String) {
+            if seen.insert(value).inserted {
+                result.append(value)
+            }
+        }
+
+        for raw in rawList {
+            var entry = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !entry.isEmpty else { continue }
+
+            if entry == "self/" || entry == "xray/" {
+                appendUnique(entry)
+                continue
+            }
+
+            // macOS .app bundles contain helper/network subprocesses inside the bundle;
+            // trailing "/" puts the entry into Xray's Folders prefix matcher so all helpers match.
+            if entry.lowercased().hasSuffix(".app") {
+                entry.append("/")
+            }
+
+            appendUnique(entry)
+
+            if entry.hasPrefix("/") {
+                let hadSlash = entry.hasSuffix("/")
+                let trimmedPath = hadSlash ? String(entry.dropLast()) : entry
+                let resolved = URL(fileURLWithPath: trimmedPath).resolvingSymlinksInPath().path
+                if !resolved.isEmpty && resolved != trimmedPath {
+                    appendUnique(hadSlash && !resolved.hasSuffix("/") ? resolved + "/" : resolved)
+                }
+            }
+        }
+
+        return result
     }
 
     // MARK: - Flat Xray v26.12.22 Outbound Dictionary Builder

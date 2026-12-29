@@ -38,8 +38,12 @@ if [[ -f ./xray-core-bin/xray ]]; then
     fi
 
     if [[ "$existingArch" == "$coreArch" ]]; then
-        output=$(./xray-core-bin/xray --version 2>/dev/null || true)
-        existingVersion=$(printf '%s\n' "$output" | awk 'NR==1 {print $2}')
+        if [[ -f ./xray-core-bin/.version ]]; then
+            existingVersion=$(tr -d '[:space:]' < ./xray-core-bin/.version)
+        elif [[ "$existingArch" == "$osArch" ]]; then
+            output=$(./xray-core-bin/xray --version 2>/dev/null || true)
+            existingVersion=$(printf '%s\n' "$output" | awk 'NR==1 {print $2}')
+        fi
     fi
 fi
 
@@ -85,7 +89,8 @@ if [[ "$VERSION" != "$existingVersion" ]] || [[ "$existingArch" != "$coreArch" ]
         exit 1
     fi
     chmod +x ./xray
-    touch ./xray ./*.dat 2>/dev/null || true
+    printf '%s\n' "$VERSION" > .version
+    touch ./xray ./*.dat .version 2>/dev/null || true
     rm -rf xray-macos.zip xray-macos
 else
     exit 0

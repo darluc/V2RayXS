@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 struct RoutingView: View {
     enum RoutingTab: String, CaseIterable, Identifiable {
@@ -681,6 +683,7 @@ struct RoutingRuleEditorSheet: View {
     @State private var name: String = ""
     @State private var domainsText: String = ""
     @State private var ipsText: String = ""
+    @State private var processesText: String = ""
     @State private var port: String = ""
     @State private var network: String = ""
     @State private var inboundTagsText: String = ""
@@ -696,6 +699,7 @@ struct RoutingRuleEditorSheet: View {
             _name = State(initialValue: r.name)
             _domainsText = State(initialValue: r.domains.joined(separator: "\n"))
             _ipsText = State(initialValue: r.ips.joined(separator: "\n"))
+            _processesText = State(initialValue: r.processes.joined(separator: "\n"))
             _port = State(initialValue: r.port)
             _network = State(initialValue: r.network)
             _inboundTagsText = State(initialValue: r.inboundTags.joined(separator: ","))
@@ -717,16 +721,58 @@ struct RoutingRuleEditorSheet: View {
                     Text("Domains / geosite (one per line)").font(.system(size: 11, weight: .medium))
                     TextEditor(text: $domainsText)
                         .font(.system(size: 11, design: .monospaced))
-                        .frame(height: 110)
+                        .frame(height: 100)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(MagpiePalette.line, lineWidth: 1))
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("IPs / geoip (one per line)").font(.system(size: 11, weight: .medium))
                     TextEditor(text: $ipsText)
                         .font(.system(size: 11, design: .monospaced))
-                        .frame(height: 110)
+                        .frame(height: 100)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(MagpiePalette.line, lineWidth: 1))
                 }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("Applications & Processes (one per line)")
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Button("Choose App / Binary…") {
+                        pickAppOrBinary()
+                    }
+                    .controlSize(.small)
+
+                    Menu("Running Apps") {
+                        let running = runningAppChoices()
+                        if running.isEmpty {
+                            Text("No active apps found")
+                        } else {
+                            ForEach(running, id: \.matchRule) { item in
+                                Button(item.displayName) {
+                                    appendProcessEntry(item.matchRule)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button("Xray Core Self (self/)") { appendProcessEntry("self/") }
+                        Button("curl (CLI)") { appendProcessEntry("curl") }
+                        Button("git-remote-https (Git HTTPS)") { appendProcessEntry("git-remote-https") }
+                        Button("ssh (SSH)") { appendProcessEntry("ssh") }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+
+                TextEditor(text: $processesText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(height: 84)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(MagpiePalette.line, lineWidth: 1))
+
+                Text("Tip: /Applications/App.app/ matches the app and all bundle helper subprocesses; /path/to/bin matches an exact binary; curl matches by process name. Requires TUN mode (or app traffic routed via local SOCKS/HTTP).")
+                    .font(.system(size: 10))
+                    .foregroundStyle(MagpiePalette.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 10) {
@@ -764,6 +810,7 @@ struct RoutingRuleEditorSheet: View {
                         isEnabled: initialRule?.isEnabled ?? true,
                         domains: splitLines(domainsText),
                         ips: splitLines(ipsText),
+                        processes: splitLines(processesText),
                         port: port.trimmingCharacters(in: .whitespacesAndNewlines),
                         network: network,
                         inboundTags: splitCommas(inboundTagsText),
@@ -777,7 +824,59 @@ struct RoutingRuleEditorSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 540)
+        .frame(width: 560)
+        .background(MagpiePalette.bg)
+    }
+
+    private func pickAppOrBinary() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle, .unixExecutable]
+        guard panel.runModal() == .OK else { return }
+
+        for url in panel.urls {
+            let path = url.path
+            if url.pathExtension.lowercased() == "app" || url.hasDirectoryPath {
+                appendProcessEntry(path.hasSuffix("/") ? path : path + "/")
+            } else {
+                appendProcessEntry(path)
+            }
+        }
+    }
+
+    private func runningAppChoices() -> [(displayName: String, matchRule: String)] {
+        var seen: Set<String> = []
+        var choices: [(displayName: String, matchRule: String)] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { continue }
+            let matchRule: String
+            if let bundleURL = app.bundleURL, bundleURL.pathExtension.lowercased() == "app" {
+                let p = bundleURL.path
+                matchRule = p.hasSuffix("/") ? p : p + "/"
+            } else if let execURL = app.executableURL {
+                matchRule = execURL.path
+            } else {
+                continue
+            }
+            guard seen.insert(matchRule).inserted else { continue }
+            let label = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = (label?.isEmpty == false ? label! : URL(fileURLWithPath: matchRule).lastPathComponent)
+            choices.append((displayName: displayName, matchRule: matchRule))
+        }
+        return choices.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    private func appendProcessEntry(_ entry: String) {
+        let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var lines = splitLines(processesText)
+        guard !lines.contains(trimmed) else { return }
+        lines.append(trimmed)
+        processesText = lines.joined(separator: "\n")
     }
 
     private func splitLines(_ raw: String) -> [String] {
