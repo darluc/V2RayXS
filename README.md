@@ -29,7 +29,7 @@ Restart V2RayXS to activate a verified update. At launch the app compares the ex
 
 ## Requirements & Build
 
-- macOS 13.0+
+- Apple Silicon (arm64), macOS 13.0+
 - Xcode with Swift 5 / macOS SDK
 
 ```bash

@@ -13,12 +13,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15-intel
-    strategy:
-      matrix:
-        arch: [arm64, x86_64]
+    runs-on: macos-26
     env:
-      ARCHS: ${{ matrix.arch }}
+      ARCHS: arm64
 
     steps:
       - name: Checkout
@@ -55,5 +52,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: V2RayXS-${{ matrix.arch }}
-          path: build/Release/V2RayXS_${{ matrix.arch }}.app.zip
+          name: V2RayXS-arm64
+          path: build/Release/V2RayXS_arm64.app.zip
