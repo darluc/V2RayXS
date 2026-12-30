@@ -48,8 +48,7 @@ FOUNDATION_EXPORT pid_t spawnDetachedProcess(NSString* launchPath, NSArray<NSStr
 
 // Core binary & capabilities
 - (NSString*)resolvedXrayBinaryPath;
-- (BOOL)isUsingCustomCoreBinary;
-- (NSString*)customCoreDirectoryPath;
+@property (atomic, copy, nullable) NSString *verifiedUpdatePath;
 - (NSString*)coreVersionLine;
 - (NSString*)coreSemanticVersion;
 - (BOOL)isCoreXray;

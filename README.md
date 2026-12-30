@@ -21,6 +21,12 @@ V2RayXS 2.0 is a native **Swift + SwiftUI + AppKit** macOS menu-bar gateway for 
   - Automatically migrates unencrypted v1 `NSUserDefaults` profiles, custom outbounds, subscriptions, custom configs, routing rule sets, and preferences to `~/Library/Application Support/V2RayXS/state_v2.json`.
   - Retains privileged helper (`v2rayx_sysconf`), native Xray TUN (`fd 3` FD passing + route whitelist sync), `tun2socks` fallback, and `TLSCertSha256` auto-pinning.
 
+## Official Xray updates
+
+V2RayXS checks the latest stable [XTLS/Xray-core release](https://github.com/XTLS/Xray-core/releases/latest) at startup and on demand under **Settings → Core & Helper → Check for Updates**. It downloads the matching macOS archive, verifies the SHA-256 digest from GitHub, checks the reported version and runs `-test` against the current configuration locally. An incompatible release triggers an alert and leaves the previous core selected. This check does not exercise live connections or TUN routing.
+
+Restart V2RayXS to activate a verified update. At launch the app compares the executable and both data files with hashes stored in Keychain. If verification is unavailable or fails, the app uses its bundled core. The legacy `~/Library/Application Support/V2RayXS/xray-core` folder is ignored. Builds use a pinned fallback with checksums in `V2RayX/dlcorex.sh`.
+
 ## Requirements & Build
 
 - macOS 13.0+

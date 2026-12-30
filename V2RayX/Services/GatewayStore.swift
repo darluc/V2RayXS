@@ -13,7 +13,9 @@ final class GatewayStore: ObservableObject {
     @Published var isCoreRunning: Bool = false
     @Published var coreVersionLine: String = ""
     @Published var coreSupportsNativeTun: Bool = false
-    @Published var isUsingCustomCore: Bool = false
+    @Published private(set) var checkingCore = false
+    @Published private(set) var coreUpdateStatus = "Checks GitHub for stable releases at launch."
+    private var pendingCoreVersion: String?
     @Published var helperHealthy: Bool = false
     @Published var helperStatusMessage: String = ""
     @Published var tunStatusSummary: String = "tun: inactive"
@@ -58,6 +60,9 @@ final class GatewayStore: ObservableObject {
             self.persistImmediately()
         }
 
+        if let update = CoreUpdater.installed(newerThan: runner.coreSemanticVersion()) {
+            runner.verifiedUpdatePath = update.executable
+        }
         wireRunnerCallbacks()
         refreshDiagnostics()
         rebuildPreviewOnly()
@@ -88,12 +93,46 @@ final class GatewayStore: ObservableObject {
         }
     }
 
+    func checkCoreUpdate() {
+        guard !checkingCore else { return }
+        checkingCore = true
+        coreUpdateStatus = "Checking XTLS/Xray-core…"
+        let current = pendingCoreVersion ?? runner.coreSemanticVersion()
+        Task {
+            defer { checkingCore = false }
+            do {
+                let update = try await CoreUpdater.check(current: current) {
+                    self.rebuildPreviewOnly()
+                    return Data(self.lastCompiledJSON.utf8)
+                }
+                if let update {
+                    pendingCoreVersion = update.version
+                }
+                if let pending = pendingCoreVersion {
+                    coreUpdateStatus = "Xray \(pending) verified. Restart V2RayXS to activate it."
+                    showBanner(coreUpdateStatus, isError: false)
+                } else {
+                    coreUpdateStatus = "Xray \(current) is up to date."
+                }
+            } catch {
+                coreUpdateStatus = error.localizedDescription
+                if case CoreUpdater.Failure.incompatible = error {
+                    let alert = NSAlert()
+                    alert.messageText = "Xray update incompatible"
+                    alert.informativeText = coreUpdateStatus
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     func terminateCleanup() {
         persistImmediately()
         runner.performTerminationCleanup(withRestoreSystemProxy: state.settings.restoreSystemProxyOnStop)
     }
 
     private func applyAutomationTargetOrRestore() {
+        defer { checkCoreUpdate() }
         let args = ProcessInfo.processInfo.arguments
         if let idx = args.firstIndex(of: "--automation-status"), idx + 1 < args.count {
             state.settings.proxyEnabled = (args[idx + 1] != "off")
@@ -502,7 +541,6 @@ final class GatewayStore: ObservableObject {
     func refreshDiagnostics() {
         coreVersionLine = runner.coreVersionLine()
         coreSupportsNativeTun = runner.coreSupportsNativeTun()
-        isUsingCustomCore = runner.isUsingCustomCoreBinary()
         var err: NSString?
         let healthy = runner.isHelperHealthy(&err)
         let matches = healthy && runner.helperVersionMatchesCurrent(&err)

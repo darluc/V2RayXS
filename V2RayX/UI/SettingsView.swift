@@ -106,15 +106,18 @@ struct SettingsView: View {
                         VStack(spacing: 12) {
                             settingRow("Xray Core", hint: store.coreVersionLine.isEmpty ? "Unknown" : store.coreVersionLine) {
                                 HStack(spacing: 8) {
-                                    MagpieBadge(text: store.isUsingCustomCore ? "Custom" : "Bundled", tint: store.isUsingCustomCore ? MagpiePalette.amber : MagpiePalette.emerald, monospaced: false)
-                                    Button("Open Core Folder") {
-                                        let dir = store.runner.customCoreDirectoryPath()
-                                        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: dir)])
+                                    MagpieBadge(text: store.runner.verifiedUpdatePath == nil ? "Bundled" : "Official", tint: MagpiePalette.emerald, monospaced: false)
+                                    Button(store.checkingCore ? "Checking…" : "Check for Updates") {
+                                        store.checkCoreUpdate()
                                     }
+                                    .disabled(store.checkingCore)
                                     .controlSize(.small)
                                 }
                             }
+                            Text(store.coreUpdateStatus)
+                                .font(.caption)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Divider().overlay(MagpiePalette.line)
                             settingRow("Privileged Helper", hint: store.helperStatusMessage) {
                                 HStack(spacing: 8) {

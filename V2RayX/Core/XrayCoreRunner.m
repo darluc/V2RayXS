@@ -784,30 +784,8 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 
 #pragma mark - Xray Core Resolution & Validation
 
-- (NSString*)customCoreDirectoryPath {
-    return [NSString stringWithFormat:@"%@/Library/Application Support/V2RayXS/xray-core", NSHomeDirectory()];
-}
-
-- (BOOL)isUsingCustomCoreBinary {
-    NSFileManager* fm = [NSFileManager defaultManager];
-    NSString* dir = [self customCoreDirectoryPath];
-    for (NSString* name in @[@"xray", @"geoip.dat", @"geosite.dat"]) {
-        NSString* fullPath = [dir stringByAppendingPathComponent:name];
-        BOOL isDir = YES;
-        if (![fm fileExistsAtPath:fullPath isDirectory:&isDir] || isDir) {
-            return NO;
-        }
-    }
-    return YES;
-}
-
 - (NSString*)resolvedXrayBinaryPath {
-    if ([self isUsingCustomCoreBinary]) {
-        NSString* customPath = [[self customCoreDirectoryPath] stringByAppendingPathComponent:@"xray"];
-        [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:customPath error:nil];
-        return customPath;
-    }
-    return [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"xray"];
+    return self.verifiedUpdatePath ?: [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"xray"];
 }
 
 - (NSString*)coreVersionLine {

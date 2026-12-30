@@ -24,9 +24,6 @@ struct GatewayView: View {
                                 Text(store.isCoreRunning ? "Gateway Running" : "Gateway Stopped")
                                     .font(.system(size: 17, weight: .semibold))
                                 MagpieBadge(text: shortCoreVersion(from: store.coreVersionLine), tint: MagpiePalette.accent)
-                                if store.isUsingCustomCore {
-                                    MagpieBadge(text: "CUSTOM CORE", tint: MagpiePalette.amber)
-                                }
                             }
                             HStack(spacing: 6) {
                                 Text("SOCKS :\(String(store.state.settings.socksPort))")
