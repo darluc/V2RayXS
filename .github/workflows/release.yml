@@ -72,16 +72,13 @@ jobs:
             ARCHS="arm64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             MACOSX_DEPLOYMENT_TARGET=13.0 build
-          lipo -archs build/Release/V2RayXS.app/Contents/MacOS/V2RayXS | grep -qw arm64
-          lipo -archs build/Release/V2RayXS.app/Contents/Resources/v2rayx_sysconf | grep -qw arm64
-          lipo -archs build/Release/V2RayXS.app/Contents/Resources/xray | grep -qw arm64
 
-      - name: Package arm64
+      - name: Sign, package and verify arm64
         run: |
           set -euo pipefail
-          cd build/Release
           ZIP="V2RayXS-${{ steps.version.outputs.version }}-arm64.app.zip"
-          zip -r "$ZIP" V2RayXS.app
+          bash .github/package-arm64.sh "$ZIP"
+          cd build/Release
           {
             echo "MD5=$(md5 -q "$ZIP")"
             echo "SHA1=$(shasum -a 1 "$ZIP" | cut -d' ' -f1)"
