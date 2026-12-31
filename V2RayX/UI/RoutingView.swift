@@ -148,7 +148,7 @@ struct RoutingView: View {
                 }
 
                 ForEach(store.state.routingGroups) { group in
-                    let members = store.state.resolveMembers(for: group)
+                    let members = store.memberSummary(for: group)
                     let isPrimary = store.state.settings.primaryTarget == .group(group.id)
                     MagpieCard(padding: 14) {
                         VStack(alignment: .leading, spacing: 10) {
@@ -197,10 +197,10 @@ struct RoutingView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(MagpiePalette.fgMuted)
 
-                            if !members.isEmpty {
+                            if members.count > 0 {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 6) {
-                                        ForEach(members.prefix(12)) { node in
+                                        ForEach(members.sample) { node in
                                             HStack(spacing: 4) {
                                                 Text(node.name).font(.system(size: 11))
                                                 if let ms = node.latencyMs {

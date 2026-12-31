@@ -111,7 +111,7 @@ enum CoreUpdater {
         return data
     }
 
-    static func check(current: String, config: @MainActor () -> Data) async throws -> Receipt? {
+    static func check(current: String, config: @MainActor () async -> Data) async throws -> Receipt? {
         let metadata = try await fetch(URL(string: "https://api.github.com/repos/XTLS/Xray-core/releases/latest")!)
         let release = try JSONDecoder().decode(Release.self, from: metadata)
         guard let update = try updateAsset(release, current: current) else { return nil }

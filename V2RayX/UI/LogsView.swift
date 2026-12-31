@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 struct LogsView: View {
     enum LogTab: String, CaseIterable, Identifiable {
@@ -21,9 +22,11 @@ struct LogsView: View {
     }
 
     @ObservedObject var store: GatewayStore
+    @ObservedObject var preview: ConfigPreview
     @State private var tab: LogTab = .core
     @State private var contentText: String = ""
     @State private var filterText: String = ""
+    @State private var validating = false
     @State private var validationResult: (ok: Bool, message: String)?
 
     private let refreshTimer = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
@@ -79,11 +82,16 @@ struct LogsView: View {
 
                 if tab == .config {
                     Button {
-                        let result = store.validateCurrentConfig()
-                        validationResult = (result.ok, result.ok ? "Configuration OK (xray -test passed)" : result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+                        validating = true
+                        Task {
+                            defer { validating = false }
+                            let result = await store.validateCurrentConfig()
+                            validationResult = (result.ok, result.ok ? "Configuration OK (xray -test passed)" : result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+                        }
                     } label: {
-                        Label("Validate (xray -test)", systemImage: "checkmark.shield")
+                        Label(validating ? "Validating…" : "Validate (xray -test)", systemImage: "checkmark.shield")
                     }
+                    .disabled(validating)
                     .buttonStyle(.borderedProminent)
                     .tint(MagpiePalette.accent)
                     .controlSize(.small)
@@ -143,7 +151,7 @@ struct LogsView: View {
     }
 
     private var displayedText: String {
-        let base = tab == .config ? store.lastCompiledJSON : contentText
+        let base = tab == .config ? preview.json : contentText
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return base }
         return base
@@ -155,7 +163,6 @@ struct LogsView: View {
     private func reloadContent() {
         if tab == .config {
             store.rebuildPreviewOnly()
-            contentText = store.lastCompiledJSON
         } else {
             contentText = store.runner.readLogFileNamed(tab.rawValue, maxBytes: 128 * 1024)
         }

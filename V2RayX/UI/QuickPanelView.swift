@@ -2,6 +2,8 @@ import SwiftUI
 
 struct QuickPanelView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject var runtime: RuntimeStatus
+    @ObservedObject var activity: ProviderActivity
     let onOpenMainWindow: (MainNavSection?) -> Void
     let onQuit: () -> Void
 
@@ -102,7 +104,7 @@ struct QuickPanelView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     let groups = filteredGroups()
                     if !groups.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
+                        Section {
                             Text("ROUTING GROUPS")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(MagpiePalette.fgMuted)
@@ -113,29 +115,26 @@ struct QuickPanelView: View {
                         }
                     }
 
-                    ForEach(store.state.providers.filter { $0.isEnabled }) { provider in
-                        let nodes = filteredNodes(in: provider)
-                        if !nodes.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(provider.name.uppercased())
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(MagpiePalette.fgMuted)
-                                    Spacer()
-                                    Text("\(nodes.count)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(MagpiePalette.fgMuted)
-                                }
-                                .padding(.horizontal, 4)
-
-                                ForEach(nodes) { node in
-                                    quickNodeRow(node)
-                                }
+                    let sections = matchingProviders()
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(section.nodes) { node in
+                                quickNodeRow(node)
                             }
+                        } header: {
+                            HStack {
+                                Text(section.name.uppercased())
+                                    .font(.system(size: 10, weight: .semibold))
+                                Spacer()
+                                Text("\(section.nodes.count)")
+                                    .font(.system(size: 10, design: .monospaced))
+                            }
+                            .foregroundStyle(MagpiePalette.fgMuted)
+                            .padding(.horizontal, 4)
                         }
                     }
 
-                    if groups.isEmpty && store.state.providers.allSatisfy({ filteredNodes(in: $0).isEmpty }) {
+                    if groups.isEmpty && sections.isEmpty {
                         VStack(spacing: 6) {
                             Text("No matching targets")
                                 .font(.system(size: 12, weight: .medium))
@@ -162,7 +161,7 @@ struct QuickPanelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            StatusIndicatorDot(isActive: store.isCoreRunning, size: 8)
+            StatusIndicatorDot(isActive: runtime.isCoreRunning, size: 8)
             Text("V2RayXS")
                 .font(.system(size: 13, weight: .semibold))
             MagpieBadge(text: shortCoreVersion(from: store.coreVersionLine), tint: MagpiePalette.accent)
@@ -195,10 +194,10 @@ struct QuickPanelView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            footerIconButton(icon: "arrow.triangle.2.circlepath", title: "Subs", spinning: store.isRefreshingSubscriptions) {
+            footerIconButton(icon: "arrow.triangle.2.circlepath", title: "Subs", spinning: activity.isRefreshingSubscriptions) {
                 Task { await store.refreshAllSubscriptions() }
             }
-            footerIconButton(icon: "waveform.path.ecg", title: "Ping", spinning: store.isProbingLatency) {
+            footerIconButton(icon: "waveform.path.ecg", title: "Ping", spinning: activity.isProbingLatency) {
                 Task { await store.probeAllNodes() }
             }
             footerIconButton(icon: "doc.plaintext", title: "Logs") {
@@ -246,7 +245,7 @@ struct QuickPanelView: View {
 
     private func quickGroupRow(_ group: RoutingGroup) -> some View {
         let isSelected = (store.state.settings.primaryTarget == .group(group.id))
-        let count = store.state.resolveMembers(for: group).count
+        let count = store.memberSummary(for: group).count
         return Button {
             store.selectPrimaryTarget(.group(group.id))
         } label: {
@@ -319,6 +318,15 @@ struct QuickPanelView: View {
         guard !q.isEmpty else { return store.state.routingGroups }
         return store.state.routingGroups.filter {
             $0.name.localizedCaseInsensitiveContains(q) || $0.slug.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private func matchingProviders() -> [Provider] {
+        store.state.providers.compactMap { provider in
+            guard provider.isEnabled else { return nil }
+            var section = provider
+            section.nodes = filteredNodes(in: provider)
+            return section.nodes.isEmpty ? nil : section
         }
     }
 

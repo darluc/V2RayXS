@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject var diagnostics: CoreDiagnostics
 
     var body: some View {
         ScrollView {
@@ -107,21 +108,21 @@ struct SettingsView: View {
                             settingRow("Xray Core", hint: store.coreVersionLine.isEmpty ? "Unknown" : store.coreVersionLine) {
                                 HStack(spacing: 8) {
                                     MagpieBadge(text: store.runner.verifiedUpdatePath == nil ? "Bundled" : "Official", tint: MagpiePalette.emerald, monospaced: false)
-                                    Button(store.checkingCore ? "Checking…" : "Check for Updates") {
+                                    Button(diagnostics.checkingCore ? "Checking…" : "Check for Updates") {
                                         store.checkCoreUpdate()
                                     }
-                                    .disabled(store.checkingCore)
+                                    .disabled(diagnostics.checkingCore)
                                     .controlSize(.small)
                                 }
                             }
-                            Text(store.coreUpdateStatus)
+                            Text(diagnostics.coreUpdateStatus)
                                 .font(.caption)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Divider().overlay(MagpiePalette.line)
-                            settingRow("Privileged Helper", hint: store.helperStatusMessage) {
+                            settingRow("Privileged Helper", hint: diagnostics.helperStatusMessage) {
                                 HStack(spacing: 8) {
-                                    StatusIndicatorDot(isActive: store.helperHealthy, isWarning: !store.helperHealthy)
+                                    StatusIndicatorDot(isActive: diagnostics.helperHealthy, isWarning: !diagnostics.helperHealthy)
                                     Button("Reinstall Helper") {
                                         _ = store.runner.ensureHelperInstalledInteractive(true)
                                         store.refreshDiagnostics()

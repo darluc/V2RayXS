@@ -272,7 +272,8 @@ static NSDictionary* spawnSyncProcess(NSString* launchPath,
 
 static int waitForSpawnedProcess(pid_t pid, int* statusOut) {
     int status = 0;
-    pid_t waitResult = waitpid(pid, &status, 0);
+    pid_t waitResult;
+    do { waitResult = waitpid(pid, &status, 0); } while (waitResult < 0 && errno == EINTR);
     if (waitResult < 0) {
         return errno;
     }
@@ -314,7 +315,7 @@ static int terminateSpawnedProcess(pid_t pid, NSTimeInterval timeout, int* statu
         return 0;
     }
 
-    if (nev == 0) {
+    if (nev <= 0) {
         kill(pid, SIGKILL);
     }
 
@@ -416,16 +417,13 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     GCDWebServer* _webServer;
     HelperClient* _helperClient;
     dispatch_queue_t _taskQueue;
-    dispatch_queue_t _coreLoopQueue;
-    dispatch_semaphore_t _coreLoopSemaphore;
+    dispatch_source_t _exitSource;
     dispatch_source_t _pacWatchSource;
 
     pid_t _coreProcessPID;
     int _coreProcessStatus;
     int _coreTunFD;
     NSString* _coreConfigPath;
-    BOOL _coreStopRequested;
-    BOOL _coreRunning;
 
     BOOL _runtimeEnabled;
     VXProxyMode _runtimeMode;
@@ -440,11 +438,8 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     NSInteger _webSocksPort;
     NSInteger _webHttpPort;
     NSString* _webPacFileName;
-    NSData* _previewConfigData;
     NSString* _previewUUID;
 
-    NSDictionary* _tunSessionStatus;
-    BOOL _tunSessionActive;
 
     NSString* _lastAlertKey;
     NSDate* _lastAlertAt;
@@ -453,8 +448,16 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     NSString* _logDirPath;
     NSString* _cachedVersionLine;
     NSString* _cachedVersionPath;
-    NSDate* _cachedVersionMtime;
+    NSString* _cachedSemanticVersion;
+    BOOL _supportsTun;
+    BOOL _rejectsTLS;
+    BOOL _rejectsNesting;
 }
+@property (atomic, copy) NSData *previewConfigData;
+@property (atomic, copy) NSDictionary *tunSessionStatus;
+@property (atomic, strong) NSObject *latestRequest;
+@property (atomic) BOOL terminating;
+@property (atomic, readwrite, getter=isCoreRunning) BOOL coreRunning;
 
 @end
 
@@ -507,11 +510,8 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
             }
         };
 
-        _taskQueue = dispatch_queue_create("com.v2rayxs.task", DISPATCH_QUEUE_CONCURRENT);
-        _coreLoopQueue = dispatch_queue_create("com.v2rayxs.coreloop", DISPATCH_QUEUE_SERIAL);
-        _coreLoopSemaphore = dispatch_semaphore_create(0);
-
-        [self startCoreLoop];
+        // Exactly one queue owns the process, its exit event, TUN and proxy changes.
+        _taskQueue = dispatch_queue_create("com.v2rayxs.runtime", DISPATCH_QUEUE_SERIAL);
 
         [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
                                                                selector:@selector(handleWorkspaceDidWake:)
@@ -531,10 +531,6 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 
 - (NSString*)logDirectoryPath {
     return _logDirPath;
-}
-
-- (BOOL)isCoreRunning {
-    return _coreRunning;
 }
 
 - (NSString*)pacURL {
@@ -568,10 +564,10 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 }
 
 - (void)setCoreRunningState:(BOOL)running {
-    if (_coreRunning == running) {
+    if (self.isCoreRunning == running) {
         return;
     }
-    _coreRunning = running;
+    self.coreRunning = running;
     void (^callback)(BOOL) = self.onCoreStateChanged;
     if (callback != nil) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -788,75 +784,46 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     return self.verifiedUpdatePath ?: [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"xray"];
 }
 
+// Bundled and verified release paths are immutable for a session. Resolve once
+// per path, rather than stat/parse twice for every outbound in every preview.
 - (NSString*)coreVersionLine {
-    NSString* xrayPath = [self resolvedXrayBinaryPath];
-    if (xrayPath.length == 0) {
-        return @"";
+    @synchronized (self) {
+        NSString* path = [self resolvedXrayBinaryPath];
+        if ([_cachedVersionPath isEqualToString:path]) return _cachedVersionLine;
+        NSDictionary* result = spawnSyncProcess(path, @[@"-version"], nil, -1, nil);
+        if ([result[@"exitCode"] intValue] != 0) return @"";
+        NSString* line = [result[@"stdout"] componentsSeparatedByString:@"\n"].firstObject ?: @"";
+        NSRange range = [line rangeOfString:@"[0-9]+(?:\\.[0-9]+)+" options:NSRegularExpressionSearch];
+        NSString* version = range.location == NSNotFound ? @"" : [line substringWithRange:range];
+        BOOL xray = [line localizedCaseInsensitiveContainsString:@"xray"];
+        _supportsTun = xray && version.length && [version compare:kMinimumSupportedXrayTunVersion options:NSNumericSearch] != NSOrderedAscending;
+        _rejectsTLS = xray && (!version.length || [version compare:kMinimumRemovedTLSAllowInsecureVersion options:NSNumericSearch] != NSOrderedAscending);
+        _rejectsNesting = xray && (!version.length || [version compare:kMinimumRemovedLegacyOutboundNestingVersion options:NSNumericSearch] != NSOrderedAscending);
+        _cachedVersionPath = path;
+        _cachedSemanticVersion = version;
+        _cachedVersionLine = line;
+        return line;
     }
-    NSDictionary* attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:xrayPath error:nil];
-    NSDate* mtime = attrs[NSFileModificationDate];
-    if (_cachedVersionLine != nil && [_cachedVersionPath isEqualToString:xrayPath] &&
-        ((_cachedVersionMtime == nil && mtime == nil) || [_cachedVersionMtime isEqualToDate:mtime])) {
-        return _cachedVersionLine;
-    }
-    NSDictionary* result = spawnSyncProcess(xrayPath, @[@"-version"], nil, -1, nil);
-    if ([result[@"exitCode"] intValue] != 0) {
-        return @"";
-    }
-    NSString* output = result[@"stdout"] ?: @"";
-    NSString* firstLine = [output componentsSeparatedByString:@"\n"].firstObject ?: @"";
-    _cachedVersionLine = firstLine;
-    _cachedVersionPath = xrayPath;
-    _cachedVersionMtime = mtime;
-    return firstLine;
 }
 
 - (BOOL)isCoreXray {
-    NSString* line = [self coreVersionLine];
-    return line.length > 0 && [line rangeOfString:@"xray" options:NSCaseInsensitiveSearch].location != NSNotFound;
+    return [[self coreVersionLine] localizedCaseInsensitiveContainsString:@"xray"];
 }
 
 - (NSString*)coreSemanticVersion {
-    NSString* line = [self coreVersionLine];
-    if (line.length == 0) {
-        return @"";
-    }
-    NSRegularExpression* regex = [NSRegularExpression regularExpressionWithPattern:@"([0-9]+(?:\\.[0-9]+)+)" options:0 error:nil];
-    NSTextCheckingResult* match = [regex firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
-    if (match == nil || match.numberOfRanges < 2) {
-        return @"";
-    }
-    return [line substringWithRange:[match rangeAtIndex:1]];
+    return [self coreVersionLine].length ? _cachedSemanticVersion : @"";
 }
 
 - (BOOL)coreSupportsNativeTun {
-    if (![self isCoreXray]) {
-        return NO;
-    }
-    NSString* version = [self coreSemanticVersion];
-    return version.length > 0 && [version compare:kMinimumSupportedXrayTunVersion options:NSNumericSearch] != NSOrderedAscending;
+    return [self coreVersionLine].length && _supportsTun;
 }
 
 - (BOOL)coreRejectsTLSAllowInsecure {
-    if (![self isCoreXray]) {
-        return NO;
-    }
-    NSString* version = [self coreSemanticVersion];
-    if (version.length == 0) {
-        return YES;
-    }
-    return [version compare:kMinimumRemovedTLSAllowInsecureVersion options:NSNumericSearch] != NSOrderedAscending;
+    return [self coreVersionLine].length && _rejectsTLS;
 }
 
 - (BOOL)coreRejectsLegacyOutboundNesting {
-    if (![self isCoreXray]) {
-        return NO;
-    }
-    NSString* version = [self coreSemanticVersion];
-    if (version.length == 0) {
-        return YES;
-    }
-    return [version compare:kMinimumRemovedLegacyOutboundNestingVersion options:NSNumericSearch] != NSOrderedAscending;
+    return [self coreVersionLine].length && _rejectsNesting;
 }
 
 - (BOOL)testConfigurationData:(NSData*)configData output:(NSString* _Nullable * _Nullable)output {
@@ -974,8 +941,8 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 }
 
 - (NSMutableDictionary*)normalizeRuntimeOutbound:(NSDictionary*)outbound {
-    BOOL rejectsLegacyNesting = [self coreRejectsLegacyOutboundNesting];
-    BOOL rejectsAllowInsecure = [self coreRejectsTLSAllowInsecure];
+    BOOL rejectsLegacyNesting = _rejectsNesting;
+    BOOL rejectsAllowInsecure = _rejectsTLS;
     BOOL didDropAdditional = NO;
     NSMutableDictionary* normalized = normalizedOutboundForXrayCore(outbound, rejectsLegacyNesting, &didDropAdditional);
     if (didDropAdditional) {
@@ -1063,7 +1030,14 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 }
 
 - (NSData*)renderedPacData {
-    NSString* pacPath = [self pacFilePathForName:_webPacFileName];
+    NSString* name;
+    NSInteger socks, http;
+    @synchronized (self) {
+        name = _webPacFileName;
+        socks = _webSocksPort;
+        http = _webHttpPort;
+    }
+    NSString* pacPath = [self pacFilePathForName:name];
     NSData* rawPacData = [NSData dataWithContentsOfFile:pacPath];
     if (rawPacData == nil) {
         NSString* simplePac = [[NSBundle mainBundle] pathForResource:@"simple" ofType:@"pac"];
@@ -1078,8 +1052,8 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     if (pacTemplate == nil) {
         return rawPacData;
     }
-    NSString* rendered = [pacTemplate stringByReplacingOccurrencesOfString:@"${V2RAYXS_SOCKS}" withString:[@(_webSocksPort) stringValue]];
-    rendered = [rendered stringByReplacingOccurrencesOfString:@"${V2RAYXS_HTTP}" withString:[@(_webHttpPort) stringValue]];
+    NSString* rendered = [pacTemplate stringByReplacingOccurrencesOfString:@"${V2RAYXS_SOCKS}" withString:[@(socks) stringValue]];
+    rendered = [rendered stringByReplacingOccurrencesOfString:@"${V2RAYXS_HTTP}" withString:[@(http) stringValue]];
     return [rendered dataUsingEncoding:NSUTF8StringEncoding] ?: rawPacData;
 }
 
@@ -1105,7 +1079,7 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
         }
         NSString* uuid = request.query[@"u"];
         if (uuid != nil && [[uuid uppercaseString] isEqualToString:[strongSelf->_previewUUID uppercaseString]]) {
-            NSData* data = strongSelf->_previewConfigData ?: [NSData data];
+            NSData* data = strongSelf.previewConfigData ?: [NSData data];
             return [GCDWebServerDataResponse responseWithData:data contentType:@"application/json"];
         }
         return [GCDWebServerResponse responseWithStatusCode:404];
@@ -1119,13 +1093,16 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
                             httpPort:(NSInteger)httpPort
                          pacFileName:(NSString*)pacFileName
                    previewConfigData:(nullable NSData*)previewConfigData {
-    _webSocksPort = socksPort;
-    _webHttpPort = httpPort;
     NSString* normalizedPac = pacFileName.length > 0 ? pacFileName : @"pac.js";
-    BOOL pacChanged = ![_webPacFileName isEqualToString:normalizedPac];
-    _webPacFileName = [normalizedPac copy];
+    BOOL pacChanged;
+    @synchronized (self) {
+        _webSocksPort = socksPort;
+        _webHttpPort = httpPort;
+        pacChanged = ![_webPacFileName isEqualToString:normalizedPac];
+        _webPacFileName = [normalizedPac copy];
+    }
     if (previewConfigData != nil) {
-        _previewConfigData = previewConfigData;
+        self.previewConfigData = previewConfigData;
     }
     if (pacChanged) {
         [self watchPacFileNamed:_webPacFileName];
@@ -1153,10 +1130,10 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE,
                                                       (uintptr_t)fd,
                                                       DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND,
-                                                      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+                                                      _taskQueue);
     dispatch_source_set_event_handler(source, ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf != nil && strongSelf->_runtimeEnabled && strongSelf->_runtimeMode == VXProxyModePAC) {
+        if (strongSelf != nil && !strongSelf.terminating && strongSelf->_runtimeEnabled && strongSelf->_runtimeMode == VXProxyModePAC) {
             [strongSelf applySystemProxyForCurrentMode];
         }
     });
@@ -1198,9 +1175,7 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 
 - (void)updateTunStatusFromPayload:(nullable NSDictionary*)payload {
     NSDictionary* normalized = [payload isKindOfClass:[NSDictionary class]] ? payload : nil;
-    _tunSessionStatus = normalized;
-    NSString* sessionState = [normalized[@"session"] isKindOfClass:[NSString class]] ? normalized[@"session"] : nil;
-    _tunSessionActive = sessionState.length > 0 && ![sessionState isEqualToString:@"inactive"];
+    self.tunSessionStatus = normalized;
 
     NSString* tunName = [normalized[@"tunName"] isKindOfClass:[NSString class]] ? normalized[@"tunName"] : nil;
     if (tunName.length > 0) {
@@ -1218,16 +1193,16 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 }
 
 - (nullable NSDictionary*)currentTunStatus {
-    return _tunSessionStatus;
+    return self.tunSessionStatus;
 }
 
 - (NSString*)currentTunSessionState {
-    NSString* state = [_tunSessionStatus[@"session"] isKindOfClass:[NSString class]] ? _tunSessionStatus[@"session"] : nil;
+    NSString* state = [self.tunSessionStatus[@"session"] isKindOfClass:[NSString class]] ? self.tunSessionStatus[@"session"] : nil;
     return state.length > 0 ? state : @"inactive";
 }
 
 - (NSString*)currentTunInterfaceName {
-    NSString* tunName = [_tunSessionStatus[@"tunName"] isKindOfClass:[NSString class]] ? _tunSessionStatus[@"tunName"] : nil;
+    NSString* tunName = [self.tunSessionStatus[@"tunName"] isKindOfClass:[NSString class]] ? self.tunSessionStatus[@"tunName"] : nil;
     if (tunName.length > 0) {
         return tunName;
     }
@@ -1251,7 +1226,7 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     if (leaseId.length > 0) {
         [parts addObject:[NSString stringWithFormat:@"lease=%@", leaseId]];
     }
-    NSString* lastError = [_tunSessionStatus[@"lastError"] isKindOfClass:[NSString class]] ? _tunSessionStatus[@"lastError"] : nil;
+    NSString* lastError = [self.tunSessionStatus[@"lastError"] isKindOfClass:[NSString class]] ? self.tunSessionStatus[@"lastError"] : nil;
     if (lastError.length > 0) {
         [parts addObject:[NSString stringWithFormat:@"error=%@", lastError]];
     }
@@ -1259,6 +1234,10 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 }
 
 - (void)probeTunStatus {
+    dispatch_async(_taskQueue, ^{ if (!self.terminating) [self probeTunStatusNow]; });
+}
+
+- (void)probeTunStatusNow {
     NSDictionary* payload = [_helperClient tunStatusWithAction:@"probe tun routing session state"];
     [self updateTunStatusFromPayload:payload];
 }
@@ -1299,7 +1278,7 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
         return NO;
     }
     NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(timeout, 0)];
-    while ([[NSDate date] compare:deadline] != NSOrderedDescending) {
+    while (!self.terminating && [[NSDate date] compare:deadline] != NSOrderedDescending) {
         if ([[self existingUtunInterfaces] containsObject:tunName]) {
             return YES;
         }
@@ -1311,6 +1290,7 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
 - (NSArray<NSString*>*)resolvedIPAddressesFromHosts:(NSArray<NSString*>*)hosts {
     NSMutableOrderedSet<NSString*>* resolved = [[NSMutableOrderedSet alloc] init];
     for (NSString* host in hosts) {
+        if (self.terminating) break;
         if (![host isKindOfClass:[NSString class]] || host.length == 0) {
             continue;
         }
@@ -1403,17 +1383,16 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
         return;
     }
     NSString* tunName = [tunFDContext[@"tunName"] isKindOfClass:[NSString class]] ? tunFDContext[@"tunName"] : nil;
-    dispatch_async(_taskQueue, ^{
-        if (tunName.length > 0) {
-            (void)[self waitForTunInterfaceNamed:tunName timeout:5.0];
-        }
-        NSDictionary* response = [self->_helperClient activateTunLeaseSynchronouslyWithLeaseId:leaseId action:@"activate Xray tun lease after core spawn"];
-        if ([response isKindOfClass:[NSDictionary class]]) {
-            NSDictionary* payload = [response[@"status"] isKindOfClass:[NSDictionary class]] ? response[@"status"] : response;
-            [self updateTunStatusFromPayload:payload];
-            [self syncTunWhitelistRoutesWithHosts:hosts];
-        }
-    });
+    if (tunName.length > 0) {
+        (void)[self waitForTunInterfaceNamed:tunName timeout:5.0];
+    }
+    if (self.terminating) return;
+    NSDictionary* response = [self->_helperClient activateTunLeaseSynchronouslyWithLeaseId:leaseId action:@"activate Xray tun lease after core spawn"];
+    if ([response isKindOfClass:[NSDictionary class]]) {
+        NSDictionary* payload = [response[@"status"] isKindOfClass:[NSDictionary class]] ? response[@"status"] : response;
+        [self updateTunStatusFromPayload:payload];
+        [self syncTunWhitelistRoutesWithHosts:hosts];
+    }
 }
 
 - (void)applySystemProxyForCurrentMode {
@@ -1425,191 +1404,192 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
     NSInteger httpPort = _runtimeHttpPort;
     NSArray<NSString*>* hosts = [_runtimeServerHosts copy] ?: @[];
 
-    dispatch_async(_taskQueue, ^{
-        if (!enabled || mode == VXProxyModeManual) {
-            if (restoreOnStop) {
-                [self->_helperClient restoreSystemProxyWithAction:@"restore system proxy"];
-            } else {
-                [self->_helperClient disableSystemProxyWithAction:@"disable system proxy"];
-            }
-            return;
+    if (!enabled || mode == VXProxyModeManual) {
+        if (restoreOnStop) {
+            [self->_helperClient restoreSystemProxyWithAction:@"restore system proxy"];
+        } else {
+            [self->_helperClient disableSystemProxyWithAction:@"disable system proxy"];
         }
-        if (mode == VXProxyModePAC) {
-            [self->_helperClient disableSystemProxyWithAction:@"disable system proxy before PAC refresh"];
-            [self->_helperClient runJSONCommandWithArguments:@[@"auto"] action:@"apply PAC system proxy"];
-            return;
-        }
-        if (mode == VXProxyModeGlobal) {
-            NSArray* args = @[@"global", [NSString stringWithFormat:@"%ld", (long)socksPort], [NSString stringWithFormat:@"%ld", (long)httpPort]];
-            [self->_helperClient runJSONCommandWithArguments:args action:@"apply global system proxy"];
-            return;
-        }
-        if (mode == VXProxyModeTUN) {
-            if (useNativeTun) {
-                [self syncTunWhitelistRoutesWithHosts:hosts];
-            } else {
-                [self->_helperClient disableSystemProxyWithAction:@"disable system proxy before tun2socks"];
-                [self syncTunWhitelistRoutesWithHosts:hosts];
-                NSDictionary* resp = [self->_helperClient startEmbeddedTunWithLocalPort:socksPort action:@"start embedded tun2socks"];
-                if ([resp isKindOfClass:[NSDictionary class]]) {
-                    NSDictionary* payload = [resp[@"status"] isKindOfClass:[NSDictionary class]] ? resp[@"status"] : resp;
-                    [self updateTunStatusFromPayload:payload];
-                }
+        return;
+    }
+    if (mode == VXProxyModePAC) {
+        [self->_helperClient disableSystemProxyWithAction:@"disable system proxy before PAC refresh"];
+        [self->_helperClient runJSONCommandWithArguments:@[@"auto"] action:@"apply PAC system proxy"];
+        return;
+    }
+    if (mode == VXProxyModeGlobal) {
+        NSArray* args = @[@"global", [NSString stringWithFormat:@"%ld", (long)socksPort], [NSString stringWithFormat:@"%ld", (long)httpPort]];
+        [self->_helperClient runJSONCommandWithArguments:args action:@"apply global system proxy"];
+        return;
+    }
+    if (mode == VXProxyModeTUN) {
+        if (useNativeTun) {
+            [self syncTunWhitelistRoutesWithHosts:hosts];
+        } else {
+            [self->_helperClient disableSystemProxyWithAction:@"disable system proxy before tun2socks"];
+            [self syncTunWhitelistRoutesWithHosts:hosts];
+            NSDictionary* resp = [self->_helperClient startEmbeddedTunWithLocalPort:socksPort action:@"start embedded tun2socks"];
+            if ([resp isKindOfClass:[NSDictionary class]]) {
+                NSDictionary* payload = [resp[@"status"] isKindOfClass:[NSDictionary class]] ? resp[@"status"] : resp;
+                [self updateTunStatusFromPayload:payload];
             }
         }
-    });
+    }
 }
 
-#pragma mark - Core Subprocess Loop
+#pragma mark - Core lifecycle (runtime queue only)
 
-- (void)startCoreLoop {
-    dispatch_async(_coreLoopQueue, ^{
-        while (true) {
-            dispatch_semaphore_wait(self->_coreLoopSemaphore, DISPATCH_TIME_FOREVER);
-            if (!self->_runtimeEnabled) {
-                [self setCoreRunningState:NO];
-                continue;
+- (void)startCore {
+    NSAssert(_coreProcessPID == 0, @"Stop the previous core before launching a new one");
+    self->_coreProcessStatus = 0;
+    self->_coreTunFD = -1;
+    self->_coreConfigPath = nil;
+
+    BOOL shouldUseNativeTun = self->_runtimeMode == VXProxyModeTUN && self->_runtimeUseNativeXrayTun && [self coreSupportsNativeTun];
+    NSDictionary* tunFDContext = nil;
+    NSString* allocatedTunName = nil;
+
+    if (shouldUseNativeTun) {
+        NSString* preferredTunName = [[NSUserDefaults standardUserDefaults] objectForKey:kStoredTunInterfaceNameKey];
+        NSString* tunFDError = nil;
+        runnerDebugLog(@"coreLoop preparing tun fd preferred=%@", preferredTunName ?: @"");
+        tunFDContext = [self->_helperClient allocateTunFDWithPreferredName:preferredTunName error:&tunFDError];
+        if (tunFDContext == nil) {
+            NSString* message = tunFDError ?: @"Failed to prepare tun fd for Xray.";
+            [self appendCoreLogLine:message];
+            [self updateTunStatusFromPayload:nil];
+            if (self.onHelperFailure != nil) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    self.onHelperFailure(message);
+                });
             }
+            return;
+        }
+        allocatedTunName = [tunFDContext[@"tunName"] isKindOfClass:[NSString class]] ? tunFDContext[@"tunName"] : nil;
+        if (allocatedTunName.length > 0) {
+            [[NSUserDefaults standardUserDefaults] setObject:allocatedTunName forKey:kStoredTunInterfaceNameKey];
+        }
+        NSString* leaseId = [tunFDContext[@"leaseId"] isKindOfClass:[NSString class]] ? tunFDContext[@"leaseId"] : nil;
+        if (leaseId.length > 0) {
+            [self setCurrentTunLeaseIdentifier:leaseId];
+        }
+    }
 
-            self->_coreProcessPID = 0;
-            self->_coreProcessStatus = 0;
+    NSData* configData = self->_runtimeConfigDataProvider != nil ? self->_runtimeConfigDataProvider(allocatedTunName) : nil;
+    if (configData.length == 0) {
+        if (tunFDContext != nil) close([tunFDContext[@"fd"] intValue]);
+        NSString* message = @"Failed to build Xray runtime configuration.";
+        [self appendCoreLogLine:message];
+        if (self.onUnexpectedCoreExit != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.onUnexpectedCoreExit(-1, message);
+            });
+        }
+        return;
+    }
+
+    self.previewConfigData = configData;
+    [self ensureDirectoriesAndLogs];
+    NSString* tempConfigPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"v2rayxs-xray-%@.json", [[NSUUID UUID] UUIDString]]];
+    if (![configData writeToFile:tempConfigPath atomically:YES]) {
+        if (tunFDContext != nil) close([tunFDContext[@"fd"] intValue]);
+        [self appendCoreLogLine:@"Failed to write Xray configuration."];
+        if (self.onUnexpectedCoreExit) {
+            dispatch_async(dispatch_get_main_queue(), ^{ self.onUnexpectedCoreExit(-1, @"Failed to write Xray configuration."); });
+        }
+        return;
+    }
+    self->_coreConfigPath = tempConfigPath;
+
+    NSString* xrayPath = [self resolvedXrayBinaryPath];
+    NSString* assetDir = [xrayPath stringByDeletingLastPathComponent];
+    NSMutableDictionary* envOverrides = [NSMutableDictionary dictionaryWithObject:(assetDir ?: @"") forKey:@"XRAY_LOCATION_ASSET"];
+
+    if (tunFDContext != nil) {
+        int tunFD = [tunFDContext[@"fd"] intValue];
+        int flags = fcntl(tunFD, F_GETFD);
+        if (flags >= 0) {
+            fcntl(tunFD, F_SETFD, flags & ~FD_CLOEXEC);
+        }
+        self->_coreTunFD = tunFD;
+        envOverrides[@"xray.tun.fd"] = [NSString stringWithFormat:@"%d", kXrayTunFDTarget];
+        envOverrides[@"XRAY_TUN_FD"] = [NSString stringWithFormat:@"%d", kXrayTunFDTarget];
+    }
+
+    NSString* coreLogPath = [self coreLogPathForCurrentLevel];
+    int spawnError = spawnProcess(xrayPath,
+                                  @[@"-config", tempConfigPath],
+                                  envOverrides,
+                                  self->_coreTunFD,
+                                  tunFDContext != nil ? kXrayTunFDTarget : -1,
+                                  coreLogPath,
+                                  &self->_coreProcessPID);
+    if (spawnError != 0) {
+        _coreProcessPID = 0;
+        if (self->_coreTunFD >= 0) {
+            close(self->_coreTunFD);
             self->_coreTunFD = -1;
+        }
+        if (self->_coreConfigPath.length > 0) {
+            [[NSFileManager defaultManager] removeItemAtPath:self->_coreConfigPath error:nil];
             self->_coreConfigPath = nil;
-            self->_coreStopRequested = NO;
+        }
+        NSString* message = [NSString stringWithFormat:@"Failed to start Xray (spawn error %d).", spawnError];
+        [self appendCoreLogLine:message];
+        [self setCoreRunningState:NO];
+        if (self.onUnexpectedCoreExit != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.onUnexpectedCoreExit(spawnError, message);
+            });
+        }
+        return;
+    }
 
-            BOOL shouldUseNativeTun = self->_runtimeMode == VXProxyModeTUN && self->_runtimeUseNativeXrayTun && [self coreSupportsNativeTun];
-            NSDictionary* tunFDContext = nil;
-            NSString* allocatedTunName = nil;
+    [self monitorCoreExit];
+    [self setCoreRunningState:YES];
+    runnerDebugLog(@"coreLoop spawned pid=%d mode=%ld tunFD=%d tunName=%@",
+                   self->_coreProcessPID, (long)self->_runtimeMode, self->_coreTunFD, allocatedTunName ?: @"");
 
-            if (shouldUseNativeTun) {
-                NSString* preferredTunName = [[NSUserDefaults standardUserDefaults] objectForKey:kStoredTunInterfaceNameKey];
-                NSString* tunFDError = nil;
-                runnerDebugLog(@"coreLoop preparing tun fd preferred=%@", preferredTunName ?: @"");
-                tunFDContext = [self->_helperClient allocateTunFDWithPreferredName:preferredTunName error:&tunFDError];
-                if (tunFDContext == nil) {
-                    NSString* message = tunFDError ?: @"Failed to prepare tun fd for Xray.";
-                    [self appendCoreLogLine:message];
-                    [self updateTunStatusFromPayload:nil];
-                    if (self.onHelperFailure != nil) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            self.onHelperFailure(message);
-                        });
-                    }
-                    continue;
-                }
-                allocatedTunName = [tunFDContext[@"tunName"] isKindOfClass:[NSString class]] ? tunFDContext[@"tunName"] : nil;
-                if (allocatedTunName.length > 0) {
-                    [[NSUserDefaults standardUserDefaults] setObject:allocatedTunName forKey:kStoredTunInterfaceNameKey];
-                }
-                NSString* leaseId = [tunFDContext[@"leaseId"] isKindOfClass:[NSString class]] ? tunFDContext[@"leaseId"] : nil;
-                if (leaseId.length > 0) {
-                    [self setCurrentTunLeaseIdentifier:leaseId];
-                }
-            }
+    if (tunFDContext != nil && self->_runtimeEnabled && self->_runtimeMode == VXProxyModeTUN) {
+        [self activateXrayTunLeaseAfterSpawn:tunFDContext hosts:self->_runtimeServerHosts];
+    }
 
-            NSData* configData = self->_runtimeConfigDataProvider != nil ? self->_runtimeConfigDataProvider(allocatedTunName) : nil;
-            if (configData.length == 0) {
-                NSString* message = @"Failed to build Xray runtime configuration.";
-                [self appendCoreLogLine:message];
-                if (self.onUnexpectedCoreExit != nil) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        self.onUnexpectedCoreExit(-1, message);
-                    });
-                }
-                continue;
-            }
+}
 
-            self->_previewConfigData = configData;
-            [self ensureDirectoriesAndLogs];
-            NSString* tempConfigPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"v2rayxs-xray-%@.json", [[NSUUID UUID] UUIDString]]];
-            [configData writeToFile:tempConfigPath atomically:YES];
-            self->_coreConfigPath = tempConfigPath;
-
-            NSString* xrayPath = [self resolvedXrayBinaryPath];
-            NSString* assetDir = [xrayPath stringByDeletingLastPathComponent];
-            NSMutableDictionary* envOverrides = [NSMutableDictionary dictionaryWithObject:(assetDir ?: @"") forKey:@"XRAY_LOCATION_ASSET"];
-
-            if (tunFDContext != nil) {
-                int tunFD = [tunFDContext[@"fd"] intValue];
-                int flags = fcntl(tunFD, F_GETFD);
-                if (flags >= 0) {
-                    fcntl(tunFD, F_SETFD, flags & ~FD_CLOEXEC);
-                }
-                self->_coreTunFD = tunFD;
-                envOverrides[@"xray.tun.fd"] = [NSString stringWithFormat:@"%d", kXrayTunFDTarget];
-                envOverrides[@"XRAY_TUN_FD"] = [NSString stringWithFormat:@"%d", kXrayTunFDTarget];
-            }
-
-            NSString* coreLogPath = [self coreLogPathForCurrentLevel];
-            int spawnError = spawnProcess(xrayPath,
-                                          @[@"-config", tempConfigPath],
-                                          envOverrides,
-                                          self->_coreTunFD,
-                                          tunFDContext != nil ? kXrayTunFDTarget : -1,
-                                          coreLogPath,
-                                          &self->_coreProcessPID);
-            if (spawnError != 0) {
-                if (self->_coreTunFD >= 0) {
-                    close(self->_coreTunFD);
-                    self->_coreTunFD = -1;
-                }
-                if (self->_coreConfigPath.length > 0) {
-                    [[NSFileManager defaultManager] removeItemAtPath:self->_coreConfigPath error:nil];
-                    self->_coreConfigPath = nil;
-                }
-                NSString* message = [NSString stringWithFormat:@"Failed to start Xray (spawn error %d).", spawnError];
-                [self appendCoreLogLine:message];
-                [self setCoreRunningState:NO];
-                if (self.onUnexpectedCoreExit != nil) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        self.onUnexpectedCoreExit(spawnError, message);
-                    });
-                }
-                continue;
-            }
-
-            [self setCoreRunningState:YES];
-            runnerDebugLog(@"coreLoop spawned pid=%d mode=%ld tunFD=%d tunName=%@",
-                           self->_coreProcessPID, (long)self->_runtimeMode, self->_coreTunFD, allocatedTunName ?: @"");
-
-            if (tunFDContext != nil && self->_runtimeEnabled && self->_runtimeMode == VXProxyModeTUN) {
-                [self activateXrayTunLeaseAfterSpawn:tunFDContext hosts:self->_runtimeServerHosts];
-            }
-
-            waitForSpawnedProcess(self->_coreProcessPID, &self->_coreProcessStatus);
-            int exitCode = normalizedExitCodeFromWaitStatus(self->_coreProcessStatus);
-
-            if (self->_coreTunFD >= 0) {
-                close(self->_coreTunFD);
-                self->_coreTunFD = -1;
-            }
-            if (self->_coreConfigPath.length > 0) {
-                [[NSFileManager defaultManager] removeItemAtPath:self->_coreConfigPath error:nil];
-                self->_coreConfigPath = nil;
-            }
-            BOOL stoppedByRequest = self->_coreStopRequested;
-            self->_coreStopRequested = NO;
-            self->_coreProcessPID = 0;
-            [self setCoreRunningState:NO];
-
-            if (!stoppedByRequest && exitCode != 0) {
-                NSString* message = WIFSIGNALED(self->_coreProcessStatus)
-                    ? [NSString stringWithFormat:@"Xray terminated unexpectedly by signal %d.", WTERMSIG(self->_coreProcessStatus)]
-                    : [NSString stringWithFormat:@"Xray exited unexpectedly with code %d.", exitCode];
-                [self appendCoreLogLine:message];
-                if (self.onUnexpectedCoreExit != nil) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        self.onUnexpectedCoreExit(exitCode, message);
-                    });
-                }
+// A blocking wait loop would compete with stopCoreOnly to reap the same PID.
+// Deliver process exit on the owner queue instead, ignoring cancelled generations.
+- (void)monitorCoreExit {
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, _coreProcessPID, DISPATCH_PROC_EXIT, _taskQueue);
+    _exitSource = source;
+    __weak typeof(self) weakSelf = self;
+    __weak dispatch_source_t weakSource = source;
+    dispatch_source_set_event_handler(source, ^{
+        __strong typeof(weakSelf) runner = weakSelf;
+        if (!runner || !runner->_exitSource || runner->_exitSource != weakSource) return;
+        waitForSpawnedProcess(runner->_coreProcessPID, &runner->_coreProcessStatus);
+        int status = runner->_coreProcessStatus;
+        runner->_coreProcessPID = 0;
+        [runner stopCoreOnly];
+        int code = normalizedExitCodeFromWaitStatus(status);
+        if (code != 0) {
+            NSString* message = WIFSIGNALED(status)
+                ? [NSString stringWithFormat:@"Xray terminated unexpectedly by signal %d.", WTERMSIG(status)]
+                : [NSString stringWithFormat:@"Xray exited unexpectedly with code %d.", code];
+            [runner appendCoreLogLine:message];
+            if (runner.onUnexpectedCoreExit) {
+                dispatch_async(dispatch_get_main_queue(), ^{ runner.onUnexpectedCoreExit(code, message); });
             }
         }
     });
+    dispatch_resume(source);
 }
 
 - (void)stopCoreOnly {
+    if (_exitSource) {
+        dispatch_source_cancel(_exitSource);
+        _exitSource = nil;
+    }
     if (_coreProcessPID > 0) {
-        _coreStopRequested = YES;
         terminateSpawnedProcess(_coreProcessPID, 2.0, &_coreProcessStatus);
         _coreProcessPID = 0;
     }
@@ -1633,92 +1613,84 @@ int runCommandLine(NSString* launchPath, NSArray* arguments) {
                        logLevel:(NSString*)logLevel
           serverHostsForTunSync:(NSArray<NSString*>*)serverHosts
              configDataProvider:(NSData* _Nullable (^)(NSString* _Nullable allocatedTunInterfaceName))configDataProvider {
-    BOOL wasEnabled = _runtimeEnabled;
-    VXProxyMode previousMode = _runtimeMode;
+    NSObject* request = [NSObject new];
+    self.latestRequest = request;
+    dispatch_async(_taskQueue, ^{
+        if (self.terminating || request != self.latestRequest) return;
+        BOOL wasEnabled = self->_runtimeEnabled;
+        VXProxyMode previousMode = self->_runtimeMode;
 
-    if (enabled && mode != VXProxyModeManual && (!wasEnabled || previousMode == VXProxyModeManual)) {
-        [self backupSystemProxy];
-    }
-
-    _runtimeEnabled = enabled;
-    _runtimeMode = mode;
-    _runtimeUseNativeXrayTun = useNativeXrayTun;
-    _runtimeRestoreOnStop = restoreOnStop;
-    _runtimeSocksPort = socksPort;
-    _runtimeHttpPort = httpPort;
-    _runtimeLogLevel = logLevel.length > 0 ? [logLevel copy] : @"warning";
-    _runtimeServerHosts = [serverHosts copy] ?: @[];
-    _runtimeConfigDataProvider = [configDataProvider copy];
-
-    [self stopCoreOnly];
-    if (previousMode == VXProxyModeTUN && (!enabled || mode != VXProxyModeTUN)) {
-        dispatch_sync(_taskQueue, ^{
-            [self stopTunSessionAndDaemon];
-        });
-    } else if (enabled && mode == VXProxyModeTUN && useNativeXrayTun && [self coreSupportsNativeTun]) {
-        if (sEmbeddedHelperPID > 0 && kill(sEmbeddedHelperPID, 0) == 0) {
-            dispatch_sync(_taskQueue, ^{
-                [self closeEmbeddedHelperOrDeactivateTun];
-            });
+        if (enabled && mode != VXProxyModeManual && (!wasEnabled || previousMode == VXProxyModeManual)) {
+            [self backupSystemProxy];
         }
-    }
 
-    if (enabled) {
-        dispatch_semaphore_signal(_coreLoopSemaphore);
-    }
+        self->_runtimeEnabled = enabled;
+        self->_runtimeMode = mode;
+        self->_runtimeUseNativeXrayTun = useNativeXrayTun;
+        self->_runtimeRestoreOnStop = restoreOnStop;
+        self->_runtimeSocksPort = socksPort;
+        self->_runtimeHttpPort = httpPort;
+        self->_runtimeLogLevel = logLevel.length > 0 ? [logLevel copy] : @"warning";
+        self->_runtimeServerHosts = [serverHosts copy] ?: @[];
+        self->_runtimeConfigDataProvider = [configDataProvider copy];
 
-    if (!(enabled && mode == VXProxyModeTUN && useNativeXrayTun && [self coreSupportsNativeTun])) {
-        [self applySystemProxyForCurrentMode];
-    } else {
-        dispatch_async(_taskQueue, ^{
-            [self syncTunWhitelistRoutesWithHosts:self->_runtimeServerHosts];
-        });
-    }
+        [self stopCoreOnly];
+        if (previousMode == VXProxyModeTUN && (!enabled || mode != VXProxyModeTUN)) {
+            [self stopTunSessionAndDaemon];
+        } else if (enabled && mode == VXProxyModeTUN && useNativeXrayTun && [self coreSupportsNativeTun]) {
+            if (sEmbeddedHelperPID > 0 && kill(sEmbeddedHelperPID, 0) == 0) {
+                [self closeEmbeddedHelperOrDeactivateTun];
+            }
+        }
+        if (self.terminating) return;
+        if (enabled) [self startCore];
+        if (!(enabled && mode == VXProxyModeTUN && useNativeXrayTun && [self coreSupportsNativeTun])) {
+            [self applySystemProxyForCurrentMode];
+        }
+    });
 }
 
-- (void)performTerminationCleanupWithRestoreSystemProxy:(BOOL)restoreSystemProxy {
-    if (_coreProcessPID > 0) {
-        kill(_coreProcessPID, SIGTERM);
-    }
-    [self stopTunSessionAndDaemon];
-    [self stopCoreOnly];
-
-    if (_runtimeEnabled && _runtimeMode != VXProxyModeManual) {
-        if (restoreSystemProxy) {
-            [_helperClient restoreSystemProxyWithAction:@"restore system proxy during termination"];
-        } else {
-            [_helperClient disableSystemProxyWithAction:@"disable system proxy during termination"];
-        }
-    }
-
+- (void)performTerminationCleanupWithRestoreSystemProxy:(BOOL)restoreSystemProxy completion:(dispatch_block_t)completion {
+    self.terminating = YES;
     if (_pacWatchSource != nil) {
         dispatch_source_cancel(_pacWatchSource);
         _pacWatchSource = nil;
     }
     [_webServer stop];
+    dispatch_async(_taskQueue, ^{
+        [self stopCoreOnly];
+        [self stopTunSessionAndDaemon];
+        if (self->_runtimeEnabled && self->_runtimeMode != VXProxyModeManual) {
+            if (restoreSystemProxy) {
+                [self->_helperClient restoreSystemProxyWithAction:@"restore system proxy during termination"];
+            } else {
+                [self->_helperClient disableSystemProxyWithAction:@"disable system proxy during termination"];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), completion);
+    });
 }
 
 - (void)reconcileWakeIfNeeded {
-    [self probeTunStatus];
+    [self probeTunStatusNow];
     if (_runtimeEnabled && _runtimeMode == VXProxyModeTUN && _coreProcessPID <= 0 && [self shouldTreatTunSessionAsActive]) {
         [self stopTunSessionAndDaemon];
-        [self probeTunStatus];
+        [self probeTunStatusNow];
     }
 }
 
 - (void)handleWorkspaceDidWake:(NSNotification*)notification {
-    [self reconcileWakeIfNeeded];
-    if (_runtimeEnabled) {
-        [self applyRuntimeWithEnabled:_runtimeEnabled
-                                 mode:_runtimeMode
-                     useNativeXrayTun:_runtimeUseNativeXrayTun
-                   restoreSystemProxy:_runtimeRestoreOnStop
-                            socksPort:_runtimeSocksPort
-                             httpPort:_runtimeHttpPort
-                             logLevel:_runtimeLogLevel
-                serverHostsForTunSync:_runtimeServerHosts
-                   configDataProvider:_runtimeConfigDataProvider];
-    }
+    dispatch_async(_taskQueue, ^{
+        if (self.terminating) return;
+        [self reconcileWakeIfNeeded];
+        if (self->_runtimeEnabled) {
+            [self stopCoreOnly];
+            [self startCore];
+            if (!(self->_runtimeMode == VXProxyModeTUN && self->_runtimeUseNativeXrayTun && [self coreSupportsNativeTun])) {
+                [self applySystemProxyForCurrentMode];
+            }
+        }
+    });
 }
 
 #pragma mark - Logs

@@ -58,17 +58,7 @@ struct MainWorkspaceView: View {
                     }
 
                     // Live engine status pill
-                    HStack(spacing: 6) {
-                        StatusIndicatorDot(isActive: store.isCoreRunning, size: 6)
-                        Text(store.isCoreRunning ? "Running · \(store.state.settings.proxyMode.label)" : "Stopped")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(store.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgSecondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(MagpiePalette.subtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    RuntimePill(runtime: store.runtime, mode: store.state.settings.proxyMode)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 38)
@@ -131,30 +121,22 @@ struct MainWorkspaceView: View {
 
             // Main Content Area
             VStack(spacing: 0) {
-                if let banner = store.lastBannerMessage {
-                    MagpieBannerView(message: banner, isError: store.lastBannerIsError) {
-                        store.clearBanner()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 2)
-                    .background(MagpiePalette.bg)
-                }
+                WorkspaceBanner(state: store.banner)
 
                 Group {
                     switch selection {
                     case .gateway:
-                        GatewayView(store: store) { next in
+                        GatewayView(store: store, runtime: store.runtime, activity: store.activity) { next in
                             selection = next
                         }
                     case .providers:
-                        ProvidersView(store: store)
+                        ProvidersView(store: store, activity: store.activity)
                     case .routing:
                         RoutingView(store: store)
                     case .logs:
-                        LogsView(store: store)
+                        LogsView(store: store, preview: store.preview)
                     case .settings:
-                        SettingsView(store: store)
+                        SettingsView(store: store, diagnostics: store.diagnostics)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -163,5 +145,40 @@ struct MainWorkspaceView: View {
         }
         .frame(minWidth: 840, minHeight: 540)
         .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
+private struct RuntimePill: View {
+    @ObservedObject var runtime: RuntimeStatus
+    let mode: ProxyModeChoice
+
+    var body: some View {
+        HStack(spacing: 6) {
+            StatusIndicatorDot(isActive: runtime.isCoreRunning, size: 6)
+            Text(runtime.isCoreRunning ? "Running · \(mode.label)" : "Stopped")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(runtime.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgSecondary)
+            Spacer()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(MagpiePalette.subtle)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+private struct WorkspaceBanner: View {
+    @ObservedObject var state: BannerState
+
+    var body: some View {
+        if let banner = state.message {
+            MagpieBannerView(message: banner.text, isError: banner.isError) {
+                state.message = nil
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+            .background(MagpiePalette.bg)
+        }
     }
 }

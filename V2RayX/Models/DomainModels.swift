@@ -787,6 +787,20 @@ struct AppStateV2: Codable {
         )
     }
 
+    mutating func mergeLatencies(_ results: [UUID: Int?], providerID: UUID?) -> Bool {
+        var changed = false
+        for p in providers.indices where providerID == nil || providerID == providers[p].id {
+            for n in providers[p].nodes.indices {
+                let id = providers[p].nodes[n].id
+                if let value = results[id], value != providers[p].nodes[n].latencyMs {
+                    providers[p].nodes[n].latencyMs = value
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
     func allNodes() -> [ProxyNode] {
         providers.filter { $0.isEnabled }.flatMap { $0.nodes }
     }
@@ -815,36 +829,28 @@ struct AppStateV2: Codable {
     }
 
     func resolveMembers(for group: RoutingGroup) -> [ProxyNode] {
-        var candidates: [ProxyNode] = []
-        if group.includeAllProviders {
-            candidates = providers.filter { $0.isEnabled }.flatMap { $0.nodes }
-        } else {
-            let allowed = Set(group.providerIDs)
-            candidates = providers.filter { $0.isEnabled && allowed.contains($0.id) }.flatMap { $0.nodes }
-        }
-        // Full config files cannot participate in outbound balancers.
-        candidates = candidates.filter { !$0.isFullConfigFile }
-
-        if !group.explicitNodeIDs.isEmpty {
-            let explicitSet = Set(group.explicitNodeIDs)
-            let fromAll = providers.flatMap { $0.nodes }.filter { !$0.isFullConfigFile && explicitSet.contains($0.id) }
-            candidates = fromAll
-        }
-
+        let explicit = Set(group.explicitNodeIDs)
+        let allowed = Set(group.providerIDs)
         let filter = group.nameFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !filter.isEmpty {
-            if let regex = try? NSRegularExpression(pattern: filter, options: [.caseInsensitive]) {
-                candidates = candidates.filter { node in
-                    let range = NSRange(location: 0, length: (node.name as NSString).length)
-                    return regex.firstMatch(in: node.name, options: [], range: range) != nil
+        let regex = filter.isEmpty ? nil : try? NSRegularExpression(pattern: filter, options: [.caseInsensitive])
+        var seen = Set<UUID>()
+        var members: [ProxyNode] = []
+        for provider in providers {
+            // Explicit IDs intentionally override the provider selection.
+            if explicit.isEmpty && (!provider.isEnabled || (!group.includeAllProviders && !allowed.contains(provider.id))) {
+                continue
+            }
+            for node in provider.nodes where !node.isFullConfigFile {
+                if !explicit.isEmpty && !explicit.contains(node.id) { continue }
+                if let regex {
+                    let range = NSRange(location: 0, length: node.name.utf16.count)
+                    guard regex.firstMatch(in: node.name, range: range) != nil else { continue }
+                } else if !filter.isEmpty && !node.name.localizedCaseInsensitiveContains(filter) {
+                    continue
                 }
-            } else {
-                candidates = candidates.filter { $0.name.localizedCaseInsensitiveContains(filter) }
+                if seen.insert(node.id).inserted { members.append(node) }
             }
         }
-
-        // Deduplicate while preserving order
-        var seen = Set<UUID>()
-        return candidates.filter { seen.insert($0.id).inserted }
+        return members
     }
 }

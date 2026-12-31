@@ -72,7 +72,17 @@ enum ConfigBuilder {
             case balancerTag(String)
         }
 
+        // A group can be referenced by both the default route and many rules.
+        // Reuse its exact tag instead of allocating a new one for every reference.
+        var resolvedGroups: [UUID: ResolvedRef?] = [:]
         func resolveGroup(_ group: RoutingGroup) -> ResolvedRef? {
+            if let existing = resolvedGroups[group.id] { return existing }
+            let ref = buildGroup(group)
+            resolvedGroups.updateValue(ref, forKey: group.id)
+            return ref
+        }
+
+        func buildGroup(_ group: RoutingGroup) -> ResolvedRef? {
             let members = state.resolveMembers(for: group)
             guard !members.isEmpty else {
                 warnings.append("Routing group '\(group.name)' matched 0 enabled nodes.")

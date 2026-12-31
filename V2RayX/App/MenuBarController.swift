@@ -32,6 +32,8 @@ final class MenuBarController: NSObject {
         popover.contentViewController = NSHostingController(
             rootView: QuickPanelView(
                 store: store,
+                runtime: store.runtime,
+                activity: store.activity,
                 onOpenMainWindow: { [weak self] section in
                     self?.popover.performClose(nil)
                     self?.onOpenMainWindow(section)
@@ -49,11 +51,11 @@ final class MenuBarController: NSObject {
         button.target = self
         button.action = #selector(handleStatusButtonClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        updateIcon(running: store.isCoreRunning)
+        updateIcon(running: store.runtime.isCoreRunning)
     }
 
     private func observeStore() {
-        store.$isCoreRunning
+        store.runtime.$isCoreRunning
             .receive(on: DispatchQueue.main)
             .sink { [weak self] running in
                 self?.updateIcon(running: running)

@@ -2,9 +2,27 @@ import Foundation
 import Network
 
 enum LatencyProbeService {
+    // All completions (including the timeout) run on this queue. Sharing it
+    // avoids allocating a separate DispatchQueue and lock for each endpoint.
+    private static let callbacks = DispatchQueue(label: "com.v2rayxs.ping")
+
+    private final class PendingProbe: @unchecked Sendable {
+        private var continuation: CheckedContinuation<Int?, Never>?
+        init(_ continuation: CheckedContinuation<Int?, Never>) { self.continuation = continuation }
+
+        func finish(_ value: Int?, connection: NWConnection) {
+            dispatchPrecondition(condition: .onQueue(callbacks))
+            guard let continuation else { return }
+            self.continuation = nil
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            continuation.resume(returning: value)
+        }
+    }
+
     static func probeAll(nodes: [ProxyNode], maxConcurrency: Int = 8) async -> [UUID: Int?] {
         let targets: [(UUID, String, Int)] = nodes.compactMap { node in
-            guard let ep = node.endpoint else { return nil }
+            guard !node.isFullConfigFile, let ep = node.endpoint else { return nil }
             return (node.id, ep.host, ep.port)
         }
         var results: [UUID: Int?] = [:]
@@ -42,37 +60,22 @@ enum LatencyProbeService {
         let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
 
         return await withCheckedContinuation { continuation in
-            let lock = NSLock()
-            var finished = false
-
-            func finish(_ value: Int?) {
-                lock.lock()
-                if finished {
-                    lock.unlock()
-                    return
-                }
-                finished = true
-                lock.unlock()
-                connection.cancel()
-                continuation.resume(returning: value)
-            }
-
+            let pending = PendingProbe(continuation)
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
                     let elapsed = Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded())
-                    finish(max(1, elapsed))
+                    pending.finish(max(1, elapsed), connection: connection)
                 case .failed, .cancelled:
-                    finish(nil)
+                    pending.finish(nil, connection: connection)
                 default:
                     break
                 }
             }
 
-            let queue = DispatchQueue(label: "com.v2rayxs.ping.\(UUID().uuidString)")
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                finish(nil)
+            connection.start(queue: callbacks)
+            callbacks.asyncAfter(deadline: .now() + timeoutSeconds) { [weak connection] in
+                if let connection { pending.finish(nil, connection: connection) }
             }
         }
     }

@@ -59,21 +59,15 @@ final class V2RayXSApp: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        Task { @MainActor in
             let deadline = DispatchWorkItem {
                 NSLog("V2RayXS termination cleanup timed out, forcing exit.")
                 _exit(0)
             }
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0, execute: deadline)
-
-            DispatchQueue.main.sync {
-                store.terminateCleanup()
-            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10, execute: deadline)
+            await store.terminateCleanup()
             deadline.cancel()
-
-            DispatchQueue.main.async {
-                sender.reply(toApplicationShouldTerminate: true)
-            }
+            sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
@@ -83,9 +77,8 @@ final class V2RayXSApp: NSObject, NSApplicationDelegate {
         signal(SIGINT, SIG_IGN)
 
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { [weak self] in
+        term.setEventHandler {
             MainActor.assumeIsolated {
-                self?.store?.terminateCleanup()
                 NSApp.terminate(nil)
             }
         }
@@ -93,9 +86,8 @@ final class V2RayXSApp: NSObject, NSApplicationDelegate {
         self.sigtermSource = term
 
         let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        intr.setEventHandler { [weak self] in
+        intr.setEventHandler {
             MainActor.assumeIsolated {
-                self?.store?.terminateCleanup()
                 NSApp.terminate(nil)
             }
         }

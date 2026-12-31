@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct ProvidersView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject var activity: ProviderActivity
 
     @State private var selectedProviderID: UUID?
     @State private var nodeSearch: String = ""
@@ -86,7 +87,7 @@ struct ProvidersView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(MagpiePalette.fgSecondary)
-                    .disabled(store.isRefreshingSubscriptions)
+                    .disabled(activity.isRefreshingSubscriptions)
                     Spacer()
                 }
                 .padding(10)
@@ -280,7 +281,7 @@ struct ProvidersView: View {
                             Label("Refresh", systemImage: "arrow.triangle.2.circlepath")
                         }
                         .controlSize(.small)
-                        .disabled(store.isRefreshingSubscriptions)
+                        .disabled(activity.isRefreshingSubscriptions)
                     }
 
                     Button {
@@ -289,7 +290,7 @@ struct ProvidersView: View {
                         Label("Ping", systemImage: "waveform.path.ecg")
                     }
                     .controlSize(.small)
-                    .disabled(store.isProbingLatency)
+                    .disabled(activity.isProbingLatency)
 
                     if provider.kind == .manual {
                         Button("Import Links") {

@@ -47,7 +47,7 @@ private final class NavSelectionBox: ObservableObject {
 }
 
 private struct MainWindowHostView: View {
-    @ObservedObject var store: GatewayStore
+    let store: GatewayStore
     @ObservedObject var sectionBox: NavSelectionBox
 
     var body: some View {

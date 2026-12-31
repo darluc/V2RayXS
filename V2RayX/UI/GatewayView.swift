@@ -2,6 +2,8 @@ import SwiftUI
 
 struct GatewayView: View {
     @ObservedObject var store: GatewayStore
+    @ObservedObject var runtime: RuntimeStatus
+    @ObservedObject var activity: ProviderActivity
     let onNavigate: (MainNavSection) -> Void
 
     var body: some View {
@@ -12,16 +14,16 @@ struct GatewayView: View {
                     HStack(spacing: 14) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill((store.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgMuted).opacity(0.12))
+                                .fill((runtime.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgMuted).opacity(0.12))
                                 .frame(width: 44, height: 44)
-                            Image(systemName: store.isCoreRunning ? "bolt.shield.fill" : "bolt.slash.fill")
+                            Image(systemName: runtime.isCoreRunning ? "bolt.shield.fill" : "bolt.slash.fill")
                                 .font(.system(size: 19))
-                                .foregroundStyle(store.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgSecondary)
+                                .foregroundStyle(runtime.isCoreRunning ? MagpiePalette.emerald : MagpiePalette.fgSecondary)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
-                                Text(store.isCoreRunning ? "Gateway Running" : "Gateway Stopped")
+                                Text(runtime.isCoreRunning ? "Gateway Running" : "Gateway Stopped")
                                     .font(.system(size: 17, weight: .semibold))
                                 MagpieBadge(text: shortCoreVersion(from: store.coreVersionLine), tint: MagpiePalette.accent)
                             }
@@ -30,7 +32,7 @@ struct GatewayView: View {
                                 Text("·").foregroundStyle(MagpiePalette.fgMuted)
                                 Text("HTTP :\(String(store.state.settings.httpPort))")
                                 Text("·").foregroundStyle(MagpiePalette.fgMuted)
-                                Text("\(store.state.allNodes().count) nodes · \(store.state.providers.filter { $0.isEnabled }.count) providers")
+                                Text("\(store.state.providers.lazy.filter(\.isEnabled).reduce(0) { $0 + $1.nodes.count }) nodes · \(store.state.providers.filter { $0.isEnabled }.count) providers")
                             }
                             .lineLimit(1)
                             .font(.system(size: 11, design: .monospaced))
@@ -69,8 +71,8 @@ struct GatewayView: View {
                     )
                     if store.state.settings.proxyMode == .tun {
                         HStack(spacing: 8) {
-                            StatusIndicatorDot(isActive: store.tunStatusSummary.contains("active"), size: 6)
-                            Text(store.tunStatusSummary)
+                            StatusIndicatorDot(isActive: runtime.tunStatusSummary.contains("active"), size: 6)
+                            Text(runtime.tunStatusSummary)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(MagpiePalette.fgSecondary)
                             Spacer()
@@ -140,7 +142,7 @@ struct GatewayView: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
                         ForEach(store.state.routingGroups) { group in
                             let selected = store.state.settings.primaryTarget == .group(group.id)
-                            let matchedCount = store.state.resolveMembers(for: group).count
+                            let matchedCount = store.memberSummary(for: group).count
                             Button {
                                 store.selectPrimaryTarget(.group(group.id))
                             } label: {
@@ -187,7 +189,7 @@ struct GatewayView: View {
                                     Task { await store.refreshAllSubscriptions() }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        if store.isRefreshingSubscriptions {
+                                        if activity.isRefreshingSubscriptions {
                                             ProgressView().controlSize(.mini).scaleEffect(0.7)
                                         } else {
                                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -198,13 +200,13 @@ struct GatewayView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(MagpiePalette.fgSecondary)
-                                .disabled(store.isRefreshingSubscriptions)
+                                .disabled(activity.isRefreshingSubscriptions)
 
                                 Button {
                                     Task { await store.probeAllNodes() }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        if store.isProbingLatency {
+                                        if activity.isProbingLatency {
                                             ProgressView().controlSize(.mini).scaleEffect(0.7)
                                         } else {
                                             Image(systemName: "waveform.path.ecg")
@@ -215,7 +217,7 @@ struct GatewayView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(MagpiePalette.fgSecondary)
-                                .disabled(store.isProbingLatency)
+                                .disabled(activity.isProbingLatency)
 
                                 Button("Open Providers") { onNavigate(.providers) }
                                     .buttonStyle(.plain)
@@ -225,8 +227,8 @@ struct GatewayView: View {
                         )
                     )
 
-                    let allNodes = store.state.allNodes()
-                    if allNodes.isEmpty {
+                    let visibleNodes = Array(store.state.providers.lazy.filter(\.isEnabled).flatMap(\.nodes).prefix(24))
+                    if visibleNodes.isEmpty {
                         MagpieCard(padding: 20) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -244,7 +246,7 @@ struct GatewayView: View {
                         }
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
-                            ForEach(allNodes.prefix(24)) { node in
+                            ForEach(visibleNodes) { node in
                                 let selected = store.state.settings.primaryTarget == .node(node.id)
                                 Button {
                                     store.selectPrimaryTarget(.node(node.id))
@@ -356,7 +358,7 @@ struct GatewayView: View {
         switch primary {
         case .group(let id):
             if let g = store.state.group(by: id) {
-                return "\(g.strategy.label) · \(store.state.resolveMembers(for: g).count) matched nodes"
+                return "\(g.strategy.label) · \(store.memberSummary(for: g).count) matched nodes"
             }
             return "Routing group"
         case .node(let id):

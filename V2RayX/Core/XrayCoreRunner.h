@@ -32,7 +32,7 @@ FOUNDATION_EXPORT pid_t spawnDetachedProcess(NSString* launchPath, NSArray<NSStr
 @property (nonatomic, copy, nullable) void (^onHelperFailure)(NSString* message);
 @property (nonatomic, copy, nullable) void (^onTunStatusChanged)(NSDictionary* _Nullable status);
 
-@property (nonatomic, readonly, getter=isCoreRunning) BOOL coreRunning;
+@property (atomic, readonly, getter=isCoreRunning) BOOL coreRunning;
 @property (nonatomic, readonly, copy) NSString* logDirectoryPath;
 @property (nonatomic, readonly, copy, nullable) NSString* configPreviewURL;
 @property (nonatomic, readonly, copy) NSString* pacURL;
@@ -80,9 +80,7 @@ FOUNDATION_EXPORT pid_t spawnDetachedProcess(NSString* launchPath, NSArray<NSStr
                        logLevel:(NSString*)logLevel
           serverHostsForTunSync:(NSArray<NSString*>*)serverHosts
              configDataProvider:(NSData* _Nullable (^)(NSString* _Nullable allocatedTunInterfaceName))configDataProvider;
-- (void)stopCoreOnly;
-- (void)performTerminationCleanupWithRestoreSystemProxy:(BOOL)restoreSystemProxy;
-- (void)reconcileWakeIfNeeded;
+- (void)performTerminationCleanupWithRestoreSystemProxy:(BOOL)restoreSystemProxy completion:(dispatch_block_t)completion;
 
 // TUN & diagnostics
 - (NSString*)availableUtunName;
